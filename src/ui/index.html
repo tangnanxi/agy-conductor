@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>项目公告板</title>
+    <style>
+      :root {
+        --bg-primary: var(--color-background-primary, #ffffff);
+        --bg-secondary: var(--color-background-secondary, #f5f6f8);
+        --bg-tertiary: var(--color-background-tertiary, #ebedf0);
+        --text-primary: var(--color-text-primary, #1f2329);
+        --text-secondary: var(--color-text-secondary, #646a73);
+        --text-tertiary: var(--color-text-tertiary, #8f959e);
+        --border-primary: var(--color-border-primary, #dee0e3);
+        --accent: var(--color-text-info, #3370ff);
+        --accent-bg: var(--color-background-info, rgba(51, 112, 255, 0.1));
+        --danger: var(--color-text-danger, #f54a45);
+        --success: var(--color-text-success, #34c724);
+        --font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        font-family: var(--font-family);
+        font-size: 14px;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .app-shell {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        min-height: 420px;
+      }
+
+      /* Top Feishu-like Tabs Bar */
+      .tabs-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 12px;
+        background: var(--bg-secondary);
+        border-bottom: 1px solid var(--border-primary);
+        overflow-x: auto;
+        flex-shrink: 0;
+      }
+
+      .tabs-bar::-webkit-scrollbar {
+        height: 4px;
+      }
+
+      .tabs-list {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: 1;
+        min-width: 0;
+        overflow-x: auto;
+      }
+
+      .tab-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 10px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--text-secondary);
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.15s, color 0.15s, border-color 0.15s;
+      }
+
+      .tab-item:hover {
+        background: var(--bg-tertiary);
+        color: var(--text-primary);
+      }
+
+      .tab-item.active {
+        background: var(--accent-bg);
+        color: var(--accent);
+        border-color: transparent;
+        font-weight: 600;
+      }
+
+      .tab-pin {
+        font-size: 11px;
+        opacity: 0.85;
+      }
+
+      .tabs-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .search-input {
+        width: 118px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--border-primary);
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        font-size: 12px;
+        outline: none;
+      }
+
+      .search-input:focus {
+        border-color: var(--accent);
+      }
+
+      .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        padding: 5px 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border-primary);
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .icon-btn:hover {
+        background: var(--bg-tertiary);
+      }
+
+      .icon-btn.primary {
+        background: var(--accent);
+        color: #ffffff;
+        border-color: var(--accent);
+      }
+
+      .icon-btn.primary:hover {
+        opacity: 0.92;
+      }
+
+      .icon-btn.danger {
+        color: var(--danger);
+      }
+
+      /* Sync Notice Banner */
+      .sync-banner {
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        padding: 6px 14px;
+        background: var(--accent-bg);
+        color: var(--accent);
+        font-size: 12px;
+        border-bottom: 1px solid var(--border-primary);
+      }
+
+      .sync-banner.visible {
+        display: flex;
+      }
+
+      /* Board Header */
+      .board-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 18px 10px;
+        border-bottom: 1px solid var(--border-primary);
+        flex-shrink: 0;
+      }
+
+      .board-title-group {
+        min-width: 0;
+        flex: 1;
+      }
+
+      .board-title {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 700;
+        line-height: 1.35;
+        word-break: break-word;
+      }
+
+      .board-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-top: 5px;
+        font-size: 12px;
+        color: var(--text-tertiary);
+      }
+
+      .tag-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: 999px;
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-primary);
+        color: var(--text-secondary);
+        font-size: 11px;
+        cursor: pointer;
+      }
+
+      .tag-pill.active-filter {
+        background: var(--accent-bg);
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+
+      .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+      }
+
+      /* Content Area */
+      .board-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 16px 20px 28px;
+      }
+
+      /* Markdown Read View */
+      .md-view h1,
+      .md-view h2,
+      .md-view h3 {
+        margin: 18px 0 8px;
+        line-height: 1.35;
+        font-weight: 600;
+      }
+
+      .md-view h1:first-child,
+      .md-view h2:first-child,
+      .md-view h3:first-child {
+        margin-top: 0;
+      }
+
+      .md-view h1 { font-size: 17px; }
+      .md-view h2 { font-size: 15px; border-bottom: 1px solid var(--border-primary); padding-bottom: 4px; }
+      .md-view h3 { font-size: 14px; }
+
+      .md-view p {
+        margin: 8px 0;
+        word-break: break-word;
+      }
+
+      .md-view ul {
+        margin: 6px 0 12px;
+        padding-left: 20px;
+      }
+
+      .md-view li {
+        margin: 5px 0;
+        word-break: break-word;
+      }
+
+      .md-view blockquote {
+        margin: 10px 0;
+        padding: 8px 12px;
+        border-left: 3px solid var(--accent);
+        background: var(--bg-secondary);
+        color: var(--text-secondary);
+        border-radius: 0 6px 6px 0;
+      }
+
+      .md-view pre {
+        margin: 10px 0;
+        padding: 10px 12px;
+        border-radius: 6px;
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-primary);
+        overflow-x: auto;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12.5px;
+      }
+
+      .md-view code {
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: var(--bg-secondary);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12.5px;
+      }
+
+      .md-view pre code {
+        padding: 0;
+        background: transparent;
+      }
+
+      .md-view hr {
+        border: none;
+        border-top: 1px solid var(--border-primary);
+        margin: 14px 0;
+      }
+
+      .md-link {
+        color: var(--accent);
+        text-decoration: none;
+        word-break: break-all;
+        cursor: pointer;
+      }
+
+      .md-link:hover {
+        text-decoration: underline;
+      }
+
+      .kv-row {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .copy-chip {
+        display: inline-flex;
+        align-items: center;
+        padding: 0 6px;
+        margin-left: 6px;
+        border-radius: 4px;
+        border: 1px solid var(--border-primary);
+        background: var(--bg-secondary);
+        color: var(--text-secondary);
+        font-size: 11px;
+        line-height: 18px;
+        cursor: pointer;
+        vertical-align: middle;
+      }
+
+      .copy-chip:hover {
+        color: var(--accent);
+        border-color: var(--accent);
+      }
+
+      /* Edit View */
+      .edit-form {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        height: 100%;
+      }
+
+      .edit-row {
+        display: flex;
+        gap: 8px;
+      }
+
+      .text-input {
+        width: 100%;
+        padding: 7px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--border-primary);
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        font-size: 13.5px;
+        font-family: inherit;
+        outline: none;
+      }
+
+      .text-input:focus,
+      .md-textarea:focus {
+        border-color: var(--accent);
+      }
+
+      .md-textarea {
+        flex: 1;
+        min-height: 260px;
+        width: 100%;
+        padding: 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border-primary);
+        background: var(--bg-primary);
+        color: var(--text-primary);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 13px;
+        line-height: 1.65;
+        resize: vertical;
+        outline: none;
+      }
+
+      .edit-hint {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        font-size: 12px;
+        color: var(--text-tertiary);
+      }
+
+      /* Footer status bar */
+      .status-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 6px 14px;
+        background: var(--bg-secondary);
+        border-top: 1px solid var(--border-primary);
+        font-size: 11.5px;
+        color: var(--text-tertiary);
+        flex-shrink: 0;
+      }
+
+      .status-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--success);
+        margin-right: 6px;
+      }
+
+      .toast {
+        position: fixed;
+        bottom: 36px;
+        right: 16px;
+        padding: 7px 12px;
+        border-radius: 6px;
+        background: #1f2329;
+        color: #ffffff;
+        font-size: 12px;
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(6px);
+        transition: opacity 0.18s, transform 0.18s;
+      }
+
+      .toast.show {
+        opacity: 0.95;
+        transform: translateY(0);
+      }
+
+      .empty-state {
+        text-align: center;
+        padding: 48px 16px;
+        color: var(--text-secondary);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-shell">
+      <div class="tabs-bar">
+        <div id="tabsList" class="tabs-list"></div>
+        <div class="tabs-actions">
+          <input id="searchInput" class="search-input" type="text" placeholder="搜索项目/标签" />
+          <button id="newBoardBtn" class="icon-btn primary" title="新建项目公告">+ 新建</button>
+        </div>
+      </div>
+
+      <div id="syncBanner" class="sync-banner">
+        <span>检测到其他客户端（或本地文件）已更新公告内容</span>
+        <button id="applyExternalBtn" class="icon-btn">立即同步</button>
+      </div>
+
+      <div id="boardHeader" class="board-header"></div>
+      <div id="boardBody" class="board-body"></div>
+
+      <div class="status-bar">
+        <div><span class="status-dot"></span><span id="syncStatusText">多端本地实时同步就绪</span></div>
+        <div id="dataDirText"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast"></div>
+    <!-- INLINE_SCRIPT -->
+  </body>
+</html>
