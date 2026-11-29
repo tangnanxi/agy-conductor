@@ -17,6 +17,7 @@
         --accent-bg: var(--color-background-info, rgba(51, 112, 255, 0.1));
         --danger: var(--color-text-danger, #f54a45);
         --success: var(--color-text-success, #34c724);
+        --success-bg: var(--color-background-success, rgba(52, 199, 36, 0.12));
         --font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif);
       }
 
@@ -97,9 +98,9 @@
         font-weight: 600;
       }
 
-      .tab-pin {
+      .tab-badge {
         font-size: 11px;
-        opacity: 0.85;
+        opacity: 0.9;
       }
 
       .tabs-actions {
@@ -110,7 +111,7 @@
       }
 
       .search-input {
-        width: 118px;
+        width: 112px;
         padding: 4px 8px;
         border-radius: 6px;
         border: 1px solid var(--border-primary);
@@ -158,7 +159,36 @@
         color: var(--danger);
       }
 
-      /* Sync Notice Banner */
+      /* Context & Sync Banners */
+      .context-banner {
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 14px;
+        background: var(--bg-secondary);
+        border-bottom: 1px solid var(--border-primary);
+        font-size: 12px;
+        color: var(--text-secondary);
+        flex-shrink: 0;
+        flex-wrap: wrap;
+      }
+
+      .context-banner.visible {
+        display: flex;
+      }
+
+      .context-banner.bound {
+        background: var(--success-bg);
+        color: var(--text-primary);
+      }
+
+      .context-banner-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
       .sync-banner {
         display: none;
         align-items: center;
@@ -202,10 +232,58 @@
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 8px;
-        margin-top: 5px;
+        gap: 6px;
+        margin-top: 6px;
         font-size: 12px;
         color: var(--text-tertiary);
+      }
+
+      .bindings-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-top: 7px;
+      }
+
+      .binding-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--bg-secondary);
+        border: 1px solid var(--border-primary);
+        color: var(--text-secondary);
+        font-size: 11.5px;
+        max-width: 260px;
+      }
+
+      .binding-chip.current {
+        background: var(--success-bg);
+        border-color: var(--success);
+        color: var(--text-primary);
+        font-weight: 500;
+      }
+
+      .binding-chip-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .binding-remove {
+        border: none;
+        background: transparent;
+        color: var(--text-tertiary);
+        cursor: pointer;
+        padding: 0 2px;
+        font-size: 12px;
+        line-height: 1;
+      }
+
+      .binding-remove:hover {
+        color: var(--danger);
       }
 
       .tag-pill {
@@ -325,13 +403,6 @@
         text-decoration: underline;
       }
 
-      .kv-row {
-        display: inline-flex;
-        align-items: baseline;
-        gap: 6px;
-        flex-wrap: wrap;
-      }
-
       .copy-chip {
         display: inline-flex;
         align-items: center;
@@ -363,6 +434,15 @@
       .edit-row {
         display: flex;
         gap: 8px;
+        align-items: center;
+      }
+
+      .checkbox-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12.5px;
+        color: var(--text-secondary);
       }
 
       .text-input {
@@ -384,7 +464,7 @@
 
       .md-textarea {
         flex: 1;
-        min-height: 260px;
+        min-height: 240px;
         width: 100%;
         padding: 12px;
         border-radius: 8px;
@@ -464,6 +544,8 @@
           <button id="newBoardBtn" class="icon-btn primary" title="新建项目公告">+ 新建</button>
         </div>
       </div>
+
+      <div id="contextBanner" class="context-banner"></div>
 
       <div id="syncBanner" class="sync-banner">
         <span>检测到其他客户端（或本地文件）已更新公告内容</span>

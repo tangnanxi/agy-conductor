@@ -31,14 +31,33 @@ function loadAppHtml(): string {
   return fs.readFileSync(htmlPath, "utf8");
 }
 
-function buildSnapshot(selectedId?: string) {
+interface SnapshotOptions {
+  boardId?: string;
+  conversationId?: string;
+  conversationTitle?: string;
+  workspace?: string;
+}
+
+function buildSnapshot(opts: SnapshotOptions = {}) {
   const boards = storage.listBoards();
-  const activeBoard = storage.getBoard(selectedId) || storage.getBoard();
+  const resolved = storage.resolveBoard({
+    boardId: opts.boardId,
+    conversationId: opts.conversationId,
+    workspace: opts.workspace,
+  });
+
   return {
     dataDir: storage.dataDir,
     revision: storage.getRevision(),
     boards,
-    activeBoard,
+    activeBoard: resolved.board,
+    context: {
+      conversationId: opts.conversationId?.trim() || undefined,
+      conversationTitle: opts.conversationTitle?.trim() || undefined,
+      workspace: opts.workspace?.trim() || undefined,
+      matchedBoardId: resolved.matchedBoardId,
+      matchedBy: resolved.matchedBy,
+    },
   };
 }
 
@@ -65,7 +84,7 @@ const APP_ONLY_META = {
 
 const server = new McpServer({
   name: "project-board",
-  version: "1.0.0",
+  version: "1.1.0",
 });
 
 // Register MCP App HTML resource
@@ -74,7 +93,7 @@ server.registerResource(
   APP_URI,
   {
     title: "项目公告板",
-    description: "类似飞书群公告的项目信息板（支持 Antigravity 与 Codex 多端本地同步）",
+    description: "类似飞书群公告的项目信息板（支持 Conversation/Workspace 绑定与 Antigravity/Codex 多端实时同步）",
     mimeType: "text/html;profile=mcp-app",
     _meta: {
       ui: {
@@ -99,17 +118,29 @@ server.registerTool(
   {
     title: "打开项目公告板",
     description:
-      "打开类似飞书群公告的项目信息板界面，支持按项目切换、查看、编辑和一键复制重要信息（PID、Git 仓库、Wiki 文档、环境域名等）。",
+      "打开类似飞书群公告的项目信息板。强烈建议传入当前对话的 conversationId（及可选 conversationTitle / workspace），系统会自动定位到该对话或项目目录绑定的专属公告。",
     inputSchema: {
       boardId: z.string().optional().describe("可选：指定要打开的项目公告 ID 或标题关键词"),
+      conversationId: z.string().optional().describe("可选：当前对话的 ID，用于自动定位和绑定该对话的专属公告"),
+      conversationTitle: z.string().optional().describe("可选：当前对话标题，便于在公告中直观展示关联的对话"),
+      workspace: z.string().optional().describe("可选：当前工作区/项目绝对路径，便于跨 Antigravity 和 Codex 自动匹配"),
     },
     _meta: PANE_META,
   },
-  async ({ boardId }) => {
-    const snapshot = buildSnapshot(boardId);
+  async ({ boardId, conversationId, conversationTitle, workspace }) => {
+    const snapshot = buildSnapshot({ boardId, conversationId, conversationTitle, workspace });
     const active = snapshot.activeBoard;
+    const bindHint =
+      snapshot.context.matchedBy === "conversation"
+        ? "（已自动匹配当前对话绑定的公告）"
+        : snapshot.context.matchedBy === "workspace"
+        ? "（已自动匹配当前项目目录绑定的公告）"
+        : conversationId || workspace
+        ? "（当前对话/目录尚未绑定专属公告，可在面板中一键绑定或新建）"
+        : "";
+
     const summary = active
-      ? `已打开项目公告「${active.title}」（共 ${snapshot.boards.length} 个项目，目录：${snapshot.dataDir}）。\n\n${active.content}`
+      ? `已打开项目公告「${active.title}」${bindHint}（共 ${snapshot.boards.length} 个项目，目录：${snapshot.dataDir}）。\n\n${active.content}`
       : `当前共有 ${snapshot.boards.length} 个项目公告。`;
     return {
       content: [{ type: "text", text: summary }],
@@ -118,30 +149,46 @@ server.registerTool(
   }
 );
 
-// 2. Model tools for reading/updating boards from conversation
+// 2. Model tools for reading/updating/binding boards from conversation
 server.registerTool(
   "list_project_boards",
   {
     title: "列出所有项目公告",
-    description: "列出所有已保存的项目公告标题、ID、标签、置顶状态和最近修改时间。",
+    description: "列出所有已保存的项目公告标题、ID、标签、置顶状态、已绑定的对话/项目目录以及最近修改时间。",
     inputSchema: {
       tag: z.string().optional().describe("可选：按标签过滤"),
+      conversationId: z.string().optional().describe("可选：只查看绑定了指定 conversationId 的公告"),
+      workspace: z.string().optional().describe("可选：只查看匹配指定项目目录的公告"),
     },
   },
-  async ({ tag }) => {
+  async ({ tag, conversationId, workspace }) => {
     let boards = storage.listBoards();
     if (tag && tag.trim()) {
       const q = tag.trim().toLowerCase();
       boards = boards.filter((b) => b.tags.some((t) => t.toLowerCase() === q));
     }
+    if (conversationId && conversationId.trim()) {
+      const cid = conversationId.trim();
+      boards = boards.filter((b) => b.conversations.some((c) => c.id === cid));
+    }
+    if (workspace && workspace.trim()) {
+      const matched = storage.findBoardByWorkspace(workspace);
+      boards = matched ? boards.filter((b) => b.id === matched.id) : [];
+    }
+
     const text =
       boards.length === 0
         ? "暂无匹配的项目公告。"
         : boards
-            .map(
-              (b) =>
-                `- ${b.pinned ? "[置顶] " : ""}${b.title} (id: ${b.id})${b.tags.length ? ` [${b.tags.join(", ")}]` : ""} | 更新于 ${b.updatedAt}`
-            )
+            .map((b) => {
+              const convStr = b.conversations.length
+                ? ` | 绑定对话: ${b.conversations.map((c) => c.title || c.id).join(", ")}`
+                : "";
+              const wsStr = b.workspaces.length ? ` | 绑定目录: ${b.workspaces.join(", ")}` : "";
+              return `- ${b.pinned ? "[置顶] " : ""}${b.title} (id: ${b.id})${
+                b.tags.length ? ` [${b.tags.join(", ")}]` : ""
+              }${convStr}${wsStr} | 更新于 ${b.updatedAt}`;
+            })
             .join("\n");
     return {
       content: [{ type: "text", text }],
@@ -154,27 +201,47 @@ server.registerTool(
   "get_project_board",
   {
     title: "读取项目公告内容",
-    description: "读取指定项目公告的完整 Markdown 内容（如 PID、Git 地址、需求文档、技术方案、域名等）。",
+    description: "读取指定项目公告的完整 Markdown 内容；支持按 boardId、当前 conversationId 或 workspace 自动查找。",
     inputSchema: {
-      boardId: z.string().describe("项目公告的 ID 或标题关键词"),
+      boardId: z.string().optional().describe("项目公告的 ID 或标题关键词"),
+      conversationId: z.string().optional().describe("当前对话 ID（未传 boardId 时自动查找该对话绑定的公告）"),
+      workspace: z.string().optional().describe("当前项目目录路径（作为跨端兜底匹配）"),
     },
   },
-  async ({ boardId }) => {
-    const board = storage.getBoard(boardId);
+  async ({ boardId, conversationId, workspace }) => {
+    const resolved = storage.resolveBoard({ boardId, conversationId, workspace });
+    const board =
+      boardId || resolved.matchedBy === "conversation" || resolved.matchedBy === "workspace" ? resolved.board : null;
+
     if (!board) {
       return {
         isError: true,
-        content: [{ type: "text", text: `未找到匹配「${boardId}」的项目公告。` }],
+        content: [
+          {
+            type: "text",
+            text: boardId
+              ? `未找到匹配「${boardId}」的项目公告。`
+              : "当前对话或工作区尚未绑定任何项目公告。可以先调用 list_project_boards 查看已有公告，或用 save_project_board 新建并绑定。",
+          },
+        ],
       };
     }
+
+    const convLine = board.conversations.length
+      ? `绑定对话: ${board.conversations.map((c) => (c.title ? `${c.title} (${c.id})` : c.id)).join(", ")}\n`
+      : "";
+    const wsLine = board.workspaces.length ? `绑定目录: ${board.workspaces.join(", ")}\n` : "";
+
     return {
       content: [
         {
           type: "text",
-          text: `# ${board.title}\n标签: ${board.tags.join(", ") || "无"}\n更新时间: ${board.updatedAt}\n文件: ${board.filePath}\n\n${board.content}`,
+          text: `# ${board.title}\n标签: ${board.tags.join(", ") || "无"}\n${convLine}${wsLine}更新时间: ${
+            board.updatedAt
+          }\n文件: ${board.filePath}\n\n${board.content}`,
         },
       ],
-      structuredContent: { board, revision: storage.getRevision() },
+      structuredContent: { board, revision: storage.getRevision(), matchedBy: resolved.matchedBy },
     };
   }
 );
@@ -184,7 +251,7 @@ server.registerTool(
   {
     title: "创建或更新项目公告",
     description:
-      "创建新的项目公告，或更新已有公告（支持全量覆盖或 append 追加新条目）。保存后会实时同步到 Antigravity 和 Codex。",
+      "创建新的项目公告，或更新已有公告（支持全量覆盖或 append 追加新条目）。传入 conversationId 或 workspace 可自动将该公告绑定到当前对话/项目目录。",
     inputSchema: {
       id: z.string().optional().describe("已有公告 ID（更新时传入；新建时可省略，将按标题自动生成）"),
       title: z.string().describe("项目公告标题"),
@@ -192,17 +259,87 @@ server.registerTool(
       tags: z.array(z.string()).optional().describe("标签列表，例如 ['硬件', '闹钟']"),
       pinned: z.boolean().optional().describe("是否置顶"),
       append: z.boolean().optional().describe("为 true 时将 content 追加到已有正文末尾，而不是覆盖"),
+      conversationId: z.string().optional().describe("可选：保存后自动绑定此 conversationId 到该公告"),
+      conversationTitle: z.string().optional().describe("可选：该对话的展示标题"),
+      workspace: z.string().optional().describe("可选：保存后自动绑定此本地项目路径到该公告"),
     },
     _meta: PANE_META,
   },
-  async ({ id, title, content, tags, pinned, append }) => {
-    const saved = storage.saveBoard({ id, title, content, tags, pinned, append });
-    const snapshot = buildSnapshot(saved.id);
+  async ({ id, title, content, tags, pinned, append, conversationId, conversationTitle, workspace }) => {
+    let saved = storage.saveBoard({ id, title, content, tags, pinned, append });
+    if (conversationId && conversationId.trim()) {
+      saved = storage.bindConversation(saved.id, { id: conversationId, title: conversationTitle }) || saved;
+    }
+    if (workspace && workspace.trim()) {
+      saved = storage.bindWorkspace(saved.id, workspace) || saved;
+    }
+    const snapshot = buildSnapshot({ boardId: saved.id, conversationId, conversationTitle, workspace });
     return {
       content: [
         {
           type: "text",
-          text: `已保存项目公告「${saved.title}」(id: ${saved.id})，文件路径：${saved.filePath}`,
+          text: `已保存项目公告「${saved.title}」(id: ${saved.id})${
+            conversationId ? `，并已绑定到当前对话` : ""
+          }${workspace ? `，已绑定目录 ${workspace}` : ""}，文件路径：${saved.filePath}`,
+        },
+      ],
+      structuredContent: snapshot,
+    };
+  }
+);
+
+server.registerTool(
+  "bind_project_board",
+  {
+    title: "绑定或解绑对话/项目目录到公告",
+    description:
+      "将指定的 conversationId 或 workspace 目录绑定到某篇项目公告（或解除绑定），类似飞书群聊与群公告的绑定关系。",
+    inputSchema: {
+      boardId: z.string().describe("目标项目公告的 ID 或标题关键词"),
+      conversationId: z.string().optional().describe("要绑定/解绑的 conversationId"),
+      conversationTitle: z.string().optional().describe("可选：对话标题（绑定时记录）"),
+      workspace: z.string().optional().describe("要绑定/解绑的本地项目目录绝对路径"),
+      action: z.enum(["bind", "unbind"]).optional().describe("默认 bind；传 unbind 表示解除绑定"),
+    },
+    _meta: PANE_META,
+  },
+  async ({ boardId, conversationId, conversationTitle, workspace, action = "bind" }) => {
+    const target = storage.getBoard(boardId);
+    if (!target) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `未找到匹配「${boardId}」的项目公告。` }],
+      };
+    }
+
+    let updated = target;
+    if (conversationId && conversationId.trim()) {
+      updated =
+        (action === "unbind"
+          ? storage.unbindConversation(updated.id, conversationId)
+          : storage.bindConversation(updated.id, { id: conversationId, title: conversationTitle })) || updated;
+    }
+    if (workspace && workspace.trim()) {
+      updated =
+        (action === "unbind"
+          ? storage.unbindWorkspace(updated.id, workspace)
+          : storage.bindWorkspace(updated.id, workspace)) || updated;
+    }
+
+    const snapshot = buildSnapshot({
+      boardId: updated.id,
+      conversationId,
+      conversationTitle,
+      workspace,
+    });
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: `已${action === "unbind" ? "解除" : "完成"}「${updated.title}」的绑定更新。当前关联对话 ${
+            updated.conversations.length
+          } 个，关联目录 ${updated.workspaces.length} 个。`,
         },
       ],
       structuredContent: snapshot,
@@ -243,10 +380,13 @@ server.registerTool(
     inputSchema: {
       knownRevision: z.string().optional(),
       boardId: z.string().optional(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
     },
     _meta: APP_ONLY_META,
   },
-  async ({ knownRevision, boardId }) => {
+  async ({ knownRevision, boardId, conversationId, conversationTitle, workspace }) => {
     const currentRevision = storage.getRevision();
     if (knownRevision && knownRevision === currentRevision) {
       return {
@@ -256,7 +396,10 @@ server.registerTool(
     }
     return {
       content: [{ type: "text", text: "updated" }],
-      structuredContent: { changed: true, ...buildSnapshot(boardId) },
+      structuredContent: {
+        changed: true,
+        ...buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
+      },
     };
   }
 );
@@ -268,13 +411,16 @@ server.registerTool(
     description: "App-only: get a specific board.",
     inputSchema: {
       boardId: z.string(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
     },
     _meta: APP_ONLY_META,
   },
-  async ({ boardId }) => {
+  async ({ boardId, conversationId, conversationTitle, workspace }) => {
     return {
       content: [{ type: "text", text: "ok" }],
-      structuredContent: buildSnapshot(boardId),
+      structuredContent: buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
     };
   }
 );
@@ -289,15 +435,97 @@ server.registerTool(
       title: z.string(),
       tags: z.array(z.string()).optional(),
       pinned: z.boolean().optional(),
+      workspaces: z.array(z.string()).optional(),
       content: z.string(),
+      bindConversationId: z.string().optional(),
+      bindConversationTitle: z.string().optional(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
     },
     _meta: APP_ONLY_META,
   },
-  async ({ id, title, tags, pinned, content }) => {
-    const saved = storage.saveBoard({ id, title, tags, pinned, content });
+  async ({
+    id,
+    title,
+    tags,
+    pinned,
+    workspaces,
+    content,
+    bindConversationId,
+    bindConversationTitle,
+    conversationId,
+    conversationTitle,
+    workspace,
+  }) => {
+    let saved = storage.saveBoard({ id, title, tags, pinned, workspaces, content });
+    if (bindConversationId && bindConversationId.trim()) {
+      saved = storage.bindConversation(saved.id, { id: bindConversationId, title: bindConversationTitle }) || saved;
+    }
     return {
       content: [{ type: "text", text: "saved" }],
-      structuredContent: buildSnapshot(saved.id),
+      structuredContent: buildSnapshot({
+        boardId: saved.id,
+        conversationId: conversationId || bindConversationId,
+        conversationTitle: conversationTitle || bindConversationTitle,
+        workspace,
+      }),
+    };
+  }
+);
+
+server.registerTool(
+  "app_bind_context",
+  {
+    title: "Bind current context to board",
+    description: "App-only: bind conversationId and/or workspace to a board.",
+    inputSchema: {
+      boardId: z.string(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async ({ boardId, conversationId, conversationTitle, workspace }) => {
+    if (conversationId && conversationId.trim()) {
+      storage.bindConversation(boardId, { id: conversationId, title: conversationTitle });
+    }
+    if (workspace && workspace.trim()) {
+      storage.bindWorkspace(boardId, workspace);
+    }
+    return {
+      content: [{ type: "text", text: "bound" }],
+      structuredContent: buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
+    };
+  }
+);
+
+server.registerTool(
+  "app_unbind_binding",
+  {
+    title: "Unbind conversation or workspace",
+    description: "App-only: remove a conversationId or workspace binding from a board.",
+    inputSchema: {
+      boardId: z.string(),
+      targetConversationId: z.string().optional(),
+      targetWorkspace: z.string().optional(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async ({ boardId, targetConversationId, targetWorkspace, conversationId, conversationTitle, workspace }) => {
+    if (targetConversationId) {
+      storage.unbindConversation(boardId, targetConversationId);
+    }
+    if (targetWorkspace) {
+      storage.unbindWorkspace(boardId, targetWorkspace);
+    }
+    return {
+      content: [{ type: "text", text: "unbound" }],
+      structuredContent: buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
     };
   }
 );
@@ -309,14 +537,17 @@ server.registerTool(
     description: "App-only: toggle board pinned status.",
     inputSchema: {
       boardId: z.string(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
     },
     _meta: APP_ONLY_META,
   },
-  async ({ boardId }) => {
+  async ({ boardId, conversationId, conversationTitle, workspace }) => {
     storage.togglePin(boardId);
     return {
       content: [{ type: "text", text: "pinned-toggled" }],
-      structuredContent: buildSnapshot(boardId),
+      structuredContent: buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
     };
   }
 );
@@ -328,14 +559,17 @@ server.registerTool(
     description: "App-only: delete a board from the UI.",
     inputSchema: {
       boardId: z.string(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
     },
     _meta: APP_ONLY_META,
   },
-  async ({ boardId }) => {
+  async ({ boardId, conversationId, conversationTitle, workspace }) => {
     storage.deleteBoard(boardId);
     return {
       content: [{ type: "text", text: "deleted" }],
-      structuredContent: buildSnapshot(),
+      structuredContent: buildSnapshot({ conversationId, conversationTitle, workspace }),
     };
   }
 );
