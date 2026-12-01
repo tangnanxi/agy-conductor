@@ -1,5 +1,12 @@
 {
   "project-board-sync-reminder": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/sync-reminder.mjs",
+        "timeout": 10
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",

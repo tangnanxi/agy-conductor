@@ -39,11 +39,15 @@ interface SnapshotOptions {
 }
 
 function buildSnapshot(opts: SnapshotOptions = {}) {
+  const activeSession = !opts.conversationId || !opts.workspace ? storage.readActiveSession() : null;
+  const effectiveConversationId = opts.conversationId?.trim() || activeSession?.conversationId;
+  const effectiveWorkspace = opts.workspace?.trim() || activeSession?.workspace;
+
   const boards = storage.listBoards();
   const resolved = storage.resolveBoard({
     boardId: opts.boardId,
-    conversationId: opts.conversationId,
-    workspace: opts.workspace,
+    conversationId: effectiveConversationId,
+    workspace: effectiveWorkspace,
   });
 
   return {
@@ -52,9 +56,9 @@ function buildSnapshot(opts: SnapshotOptions = {}) {
     boards,
     activeBoard: resolved.board,
     context: {
-      conversationId: opts.conversationId?.trim() || undefined,
+      conversationId: effectiveConversationId || undefined,
       conversationTitle: opts.conversationTitle?.trim() || undefined,
-      workspace: opts.workspace?.trim() || undefined,
+      workspace: effectiveWorkspace || undefined,
       matchedBoardId: resolved.matchedBoardId,
       matchedBy: resolved.matchedBy,
     },
@@ -141,7 +145,7 @@ server.registerTool(
         ? "（已自动匹配当前对话绑定的公告）"
         : snapshot.context.matchedBy === "workspace"
         ? "（已自动匹配当前项目目录绑定的公告）"
-        : conversationId || workspace
+        : snapshot.context.conversationId || snapshot.context.workspace
         ? "（当前对话/目录尚未绑定专属公告，可在面板中一键绑定或新建）"
         : "";
 

@@ -4,8 +4,10 @@ import os from "node:os";
 import path from "node:path";
 
 const TURN_THRESHOLD = Number(process.env.PROJECT_BOARD_REMIND_TURNS || 15);
-const STATE_DIR = process.env.PLUGIN_DATA || path.join(os.homedir(), ".project-boards");
+const BOARDS_DIR = process.env.PROJECT_BOARD_DATA_DIR || path.join(os.homedir(), ".project-boards");
+const STATE_DIR = process.env.PLUGIN_DATA || BOARDS_DIR;
 const STATE_FILE = path.join(STATE_DIR, ".hook-state.json");
+const ACTIVE_SESSION_FILE = path.join(BOARDS_DIR, ".active-session.json");
 
 function readStdin() {
   try {
@@ -14,6 +16,29 @@ function readStdin() {
   } catch {
     return {};
   }
+}
+
+function writeJsonAtomic(filePath, data) {
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+    fs.renameSync(tmp, filePath);
+  } catch {
+    // ignore write errors so hook never blocks agent
+  }
+}
+
+function recordActiveSession(payload) {
+  const convId = typeof payload.conversationId === "string" ? payload.conversationId.trim() : "";
+  if (!convId) return;
+  const workspaces = Array.isArray(payload.workspacePaths) ? payload.workspacePaths.filter(Boolean) : [];
+  const workspace = workspaces[0] || (typeof payload.cwd === "string" ? payload.cwd.trim() : "");
+  writeJsonAtomic(ACTIVE_SESSION_FILE, {
+    conversationId: convId,
+    ...(workspace ? { workspace } : {}),
+    updatedAt: Date.now(),
+  });
 }
 
 function loadState() {
@@ -29,20 +54,13 @@ function loadState() {
 }
 
 function saveState(state) {
-  try {
-    fs.mkdirSync(STATE_DIR, { recursive: true });
-    // Prune stale conversations (> 100 entries)
-    const entries = Object.entries(state.conversations || {});
-    if (entries.length > 100) {
-      entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
-      state.conversations = Object.fromEntries(entries.slice(0, 80));
-    }
-    const tmp = `${STATE_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
-    fs.renameSync(tmp, STATE_FILE);
-  } catch {
-    // ignore write errors so hook never blocks agent
+  // Prune stale conversations (> 100 entries)
+  const entries = Object.entries(state.conversations || {});
+  if (entries.length > 100) {
+    entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+    state.conversations = Object.fromEntries(entries.slice(0, 80));
   }
+  writeJsonAtomic(STATE_FILE, state);
 }
 
 function getConvState(state, convId) {
@@ -82,6 +100,10 @@ function isGitPushCommand(cmd) {
 const payload = readStdin();
 const eventName = payload.hookEventName || "";
 const convId = payload.conversationId || "default";
+
+// Always record active conversationId & workspace so manual "+ -> 项目公告" clicks auto-detect it
+recordActiveSession(payload);
+
 const state = loadState();
 const conv = getConvState(state, convId);
 

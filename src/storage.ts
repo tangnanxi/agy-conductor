@@ -58,6 +58,12 @@ export interface ContextQuery {
   workspace?: string;
 }
 
+export interface ActiveSessionHint {
+  conversationId?: string;
+  workspace?: string;
+  updatedAt?: number;
+}
+
 export interface ResolvedBoardResult {
   board: Board | null;
   matchedBoardId: string | null;
@@ -818,6 +824,31 @@ export class BoardStorage {
     };
   }
 
+  readActiveSession(): ActiveSessionHint | null {
+    try {
+      const filePath = path.join(this.dataDir, ".active-session.json");
+      if (!fs.existsSync(filePath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      if (!parsed || typeof parsed !== "object") return null;
+      const conversationId =
+        typeof parsed.conversationId === "string" && parsed.conversationId.trim()
+          ? parsed.conversationId.trim()
+          : undefined;
+      const workspace =
+        typeof parsed.workspace === "string" && parsed.workspace.trim()
+          ? parsed.workspace.trim()
+          : undefined;
+      if (!conversationId && !workspace) return null;
+      return {
+        conversationId,
+        workspace,
+        updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   getRevision(): string {
     const files = this.getMarkdownFiles().sort();
     const hash = crypto.createHash("sha1");
@@ -828,6 +859,15 @@ export class BoardStorage {
       } catch {
         // Ignore concurrent delete
       }
+    }
+    try {
+      const sessionFile = path.join(this.dataDir, ".active-session.json");
+      if (fs.existsSync(sessionFile)) {
+        const stat = fs.statSync(sessionFile);
+        hash.update(`.active-session.json:${stat.mtimeMs}:${stat.size}|`);
+      }
+    } catch {
+      // Ignore
     }
     return hash.digest("hex").slice(0, 16);
   }
