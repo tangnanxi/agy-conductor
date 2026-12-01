@@ -1,0 +1,155 @@
+import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
+
+function parseArgs(argv: string[]) {
+  const positionals: string[] = [];
+  const flags: Record<string, string | boolean> = {};
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      if (eq !== -1) {
+        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      } else {
+        const key = arg.slice(2);
+        const next = argv[i + 1];
+        if (next && !next.startsWith("--")) {
+          flags[key] = next;
+          i++;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { positionals, flags };
+}
+
+function getStr(flags: Record<string, string | boolean>, ...keys: string[]): string | undefined {
+  for (const k of keys) {
+    const v = flags[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return undefined;
+}
+
+function getList(flags: Record<string, string | boolean>, ...keys: string[]): string[] | undefined {
+  const raw = getStr(flags, ...keys);
+  if (!raw) return undefined;
+  return raw
+    .split(/[;；\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function printHelp() {
+  console.log(`project-board CLI - 跨 AI / 跨会话上下文频道工具
+
+用法:
+  project-board list [--data-dir <dir>]
+  project-board path [--board <id>] [--workspace <path>] [--prompt]
+  project-board log --flow <流程名> --result <结果> [--board <id>] [--workspace <path>] [--source <来源>] [--project <项目>]
+  project-board progress [--board <id>] [--workspace <path>] [--goal <目标>] [--summary <摘要>] [--completed "a;b"] [--in-progress "c"] [--blockers "d"] [--decisions "e"] [--next "f"] [--note <公告补充>] [--source <来源>]
+  project-board link --board <id> --name <项目名> [--path <本机路径>] [--git <GitLab链接>] [--notes <说明>]
+`);
+}
+
+const { positionals, flags } = parseArgs(process.argv.slice(2));
+const cmd = positionals[0];
+
+if (!cmd || cmd === "help" || flags.help) {
+  printHelp();
+  process.exit(0);
+}
+
+const dataDir = resolveDataDir(getStr(flags, "data-dir"));
+const storage = new BoardStorage(dataDir);
+
+if (cmd === "list") {
+  const boards = storage.listBoards();
+  if (boards.length === 0) {
+    console.log("暂无频道。");
+  } else {
+    for (const b of boards) {
+      console.log(`${b.pinned ? "[置顶] " : ""}${b.title} (id: ${b.id}) -> ${b.filePath}`);
+    }
+  }
+} else if (cmd === "path") {
+  const boardId = getStr(flags, "board", "id");
+  const workspace = getStr(flags, "workspace", "cwd") || (boardId ? undefined : process.cwd());
+  const resolved = storage.resolveBoard({ boardId, workspace });
+  if (!resolved.board) {
+    console.error("未找到匹配的上下文频道。");
+    process.exit(1);
+  }
+  if (flags.prompt) {
+    console.log(buildHandoffPrompt(resolved.board));
+  } else {
+    console.log(resolved.board.filePath);
+  }
+} else if (cmd === "log") {
+  const flow = getStr(flags, "flow");
+  const result = getStr(flags, "result");
+  if (!flow || !result) {
+    console.error("缺少必填参数：--flow 与 --result");
+    process.exit(1);
+  }
+  const boardId = getStr(flags, "board", "id");
+  const workspace = getStr(flags, "workspace", "cwd") || (boardId ? undefined : process.cwd());
+  const saved = storage.logWorkflowEvent({
+    boardId,
+    title: getStr(flags, "title"),
+    workspace,
+    flow,
+    result,
+    source: getStr(flags, "source") || "CLI",
+    project: getStr(flags, "project"),
+  });
+  console.log(saved.filePath);
+} else if (cmd === "progress") {
+  const boardId = getStr(flags, "board", "id");
+  const workspace = getStr(flags, "workspace", "cwd") || (boardId ? undefined : process.cwd());
+  const saved = storage.syncProgress({
+    boardId,
+    title: getStr(flags, "title"),
+    workspace,
+    source: getStr(flags, "source") || "CLI",
+    goal: getStr(flags, "goal"),
+    summary: getStr(flags, "summary"),
+    completed: getList(flags, "completed"),
+    inProgress: getList(flags, "in-progress", "inProgress"),
+    blockers: getList(flags, "blockers"),
+    decisions: getList(flags, "decisions"),
+    nextSteps: getList(flags, "next", "nextSteps"),
+    announcementNote: getStr(flags, "note", "announcementNote"),
+  });
+  if (flags.prompt) {
+    console.log(buildHandoffPrompt(saved));
+  } else {
+    console.log(saved.filePath);
+  }
+} else if (cmd === "link") {
+  const boardId = getStr(flags, "board", "id");
+  const name = getStr(flags, "name");
+  if (!boardId || !name) {
+    console.error("缺少必填参数：--board 与 --name");
+    process.exit(1);
+  }
+  const updated = storage.linkProject(boardId, {
+    name,
+    localPath: getStr(flags, "path", "localPath"),
+    gitUrl: getStr(flags, "git", "gitUrl"),
+    notes: getStr(flags, "notes"),
+  });
+  if (!updated) {
+    console.error(`未找到匹配「${boardId}」的频道。`);
+    process.exit(1);
+  }
+  console.log(updated.filePath);
+} else {
+  console.error(`未知命令: ${cmd}`);
+  printHelp();
+  process.exit(1);
+}

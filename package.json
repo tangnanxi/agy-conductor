@@ -1,8 +1,11 @@
 {
   "name": "project-board-mcp",
-  "version": "1.0.0",
-  "description": "Feishu-style project announcement board MCP App for Antigravity and Codex with shared local Markdown sync",
+  "version": "1.2.0",
+  "description": "Feishu-style project announcement board & cross-AI context sync MCP App for Antigravity and Codex",
   "type": "module",
+  "bin": {
+    "project-board": "dist/cli.mjs"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "start": "node dist/server.mjs"

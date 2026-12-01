@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { BoardStorage, resolveDataDir } from "./storage.js";
+import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = "ui://project-board/app.html";
@@ -61,7 +61,8 @@ function buildSnapshot(opts: SnapshotOptions = {}) {
   };
 }
 
-// Dual-client UI metadata: works in Antigravity (aux_pane + global) and Codex (thread + global)
+// Dual-client UI metadata: ONLY the primary open_project_board tool registers entrypoints
+// so the host Plugins / "+" menu shows a single "项目公告" entry instead of duplicates.
 const PANE_META = {
   ui: { resourceUri: APP_URI },
   "com.google.antigravity/ui": {
@@ -78,13 +79,18 @@ const PANE_META = {
   },
 };
 
+// Other model tools that update/render the UI without adding duplicate menu entrypoints
+const UI_RESULT_META = {
+  ui: { resourceUri: APP_URI },
+};
+
 const APP_ONLY_META = {
   ui: { visibility: ["app"] },
 };
 
 const server = new McpServer({
   name: "project-board",
-  version: "1.1.0",
+  version: "1.2.0",
 });
 
 // Register MCP App HTML resource
@@ -140,7 +146,7 @@ server.registerTool(
         : "";
 
     const summary = active
-      ? `已打开项目公告「${active.title}」${bindHint}（共 ${snapshot.boards.length} 个项目，目录：${snapshot.dataDir}）。\n\n${active.content}`
+      ? `已打开项目公告「${active.title}」${bindHint}（共 ${snapshot.boards.length} 个频道，文件：${active.filePath}）。\n\n${active.content}`
       : `当前共有 ${snapshot.boards.length} 个项目公告。`;
     return {
       content: [{ type: "text", text: summary }],
@@ -211,7 +217,11 @@ server.registerTool(
   async ({ boardId, conversationId, workspace }) => {
     const resolved = storage.resolveBoard({ boardId, conversationId, workspace });
     const board =
-      boardId || resolved.matchedBy === "conversation" || resolved.matchedBy === "workspace" ? resolved.board : null;
+      resolved.matchedBy === "boardId" ||
+      resolved.matchedBy === "conversation" ||
+      resolved.matchedBy === "workspace"
+        ? resolved.board
+        : null;
 
     if (!board) {
       return {
@@ -231,17 +241,26 @@ server.registerTool(
       ? `绑定对话: ${board.conversations.map((c) => (c.title ? `${c.title} (${c.id})` : c.id)).join(", ")}\n`
       : "";
     const wsLine = board.workspaces.length ? `绑定目录: ${board.workspaces.join(", ")}\n` : "";
+    const projLine = board.projects.length
+      ? `关联项目: ${board.projects.map((p) => p.name).join(", ")}\n`
+      : "";
 
     return {
       content: [
         {
           type: "text",
-          text: `# ${board.title}\n标签: ${board.tags.join(", ") || "无"}\n${convLine}${wsLine}更新时间: ${
+          text: `# ${board.title}\n标签: ${board.tags.join(", ") || "无"}\n${convLine}${wsLine}${projLine}更新时间: ${
             board.updatedAt
-          }\n文件: ${board.filePath}\n\n${board.content}`,
+          }\n文件: ${board.filePath}\n交接提示: ${buildHandoffPrompt(board)}\n\n${board.content}`,
         },
       ],
-      structuredContent: { board, revision: storage.getRevision(), matchedBy: resolved.matchedBy },
+      structuredContent: {
+        board,
+        filePath: board.filePath,
+        handoffPrompt: buildHandoffPrompt(board),
+        revision: storage.getRevision(),
+        matchedBy: resolved.matchedBy,
+      },
     };
   }
 );
@@ -263,7 +282,7 @@ server.registerTool(
       conversationTitle: z.string().optional().describe("可选：该对话的展示标题"),
       workspace: z.string().optional().describe("可选：保存后自动绑定此本地项目路径到该公告"),
     },
-    _meta: PANE_META,
+    _meta: UI_RESULT_META,
   },
   async ({ id, title, content, tags, pinned, append, conversationId, conversationTitle, workspace }) => {
     let saved = storage.saveBoard({ id, title, content, tags, pinned, append });
@@ -301,7 +320,7 @@ server.registerTool(
       workspace: z.string().optional().describe("要绑定/解绑的本地项目目录绝对路径"),
       action: z.enum(["bind", "unbind"]).optional().describe("默认 bind；传 unbind 表示解除绑定"),
     },
-    _meta: PANE_META,
+    _meta: UI_RESULT_META,
   },
   async ({ boardId, conversationId, conversationTitle, workspace, action = "bind" }) => {
     const target = storage.getBoard(boardId);
@@ -343,6 +362,189 @@ server.registerTool(
         },
       ],
       structuredContent: snapshot,
+    };
+  }
+);
+
+server.registerTool(
+  "sync_context_progress",
+  {
+    title: "同步当前任务进度并生成交接 .md 路径",
+    description:
+      "显式触发：将当前会话提炼的任务进度（目标、已完成、进行中、卡点、关键决策、下一步）同步写入对应频道的本地 .md 文件，同时完整保留置顶「项目公告」与「关联项目」，并返回本地 .md 路径及可直接发送给新会话（Antigravity / Codex 等）的交接提示词。",
+    inputSchema: {
+      boardId: z.string().optional().describe("目标频道/公告 ID 或标题关键词（不传时按 conversationId / workspace 自动匹配）"),
+      title: z.string().optional().describe("可选：若目标频道不存在，新建时使用的频道标题"),
+      tags: z.array(z.string()).optional().describe("可选：补充标签"),
+      conversationId: z.string().optional().describe("当前对话 ID"),
+      conversationTitle: z.string().optional().describe("当前对话标题"),
+      workspace: z.string().optional().describe("当前项目本机目录路径"),
+      source: z.string().optional().describe("同步来源标识，例如 Antigravity、Codex、Claude Code"),
+      goal: z.string().optional().describe("当前任务目标（精简一句话）"),
+      summary: z.string().optional().describe("当前阶段一句话摘要"),
+      completed: z.array(z.string()).optional().describe("已完成的关键事项列表（精简条目）"),
+      inProgress: z.array(z.string()).optional().describe("正在进行中的事项列表"),
+      blockers: z.array(z.string()).optional().describe("当前阻塞点或待确认问题"),
+      decisions: z.array(z.string()).optional().describe("本会话达成的关键技术/产品决策"),
+      nextSteps: z.array(z.string()).optional().describe("建议下一会话紧接着做的步骤"),
+      announcementNote: z
+        .string()
+        .optional()
+        .describe("可选：需要沉淀到置顶「项目公告」的长期重要信息（追加，不会覆盖已有公告）"),
+      projects: z
+        .array(
+          z.object({
+            name: z.string().describe("项目名称"),
+            localPath: z.string().optional().describe("本机绝对路径"),
+            gitUrl: z.string().optional().describe("GitLab / GitHub 仓库链接"),
+            notes: z.string().optional().describe("项目说明或用途"),
+          })
+        )
+        .optional()
+        .describe("可选：顺便关联到「项目公告」的跨项目信息"),
+      docs: z
+        .array(
+          z.object({
+            title: z.string().describe("文档标题，例如：需求文档、技术方案、UI稿"),
+            url: z.string().describe("文档链接或路径"),
+            notes: z.string().optional().describe("可选备注"),
+          })
+        )
+        .optional()
+        .describe("可选：顺便沉淀到「项目公告」内的参考文档列表"),
+    },
+    _meta: UI_RESULT_META,
+  },
+  async (args) => {
+    const saved = storage.syncProgress(args);
+    const handoffPrompt = buildHandoffPrompt(saved);
+    const snapshot = buildSnapshot({
+      boardId: saved.id,
+      conversationId: args.conversationId,
+      conversationTitle: args.conversationTitle,
+      workspace: args.workspace,
+    });
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: [
+            `已同步上下文进度到频道「${saved.title}」(id: ${saved.id})。`,
+            `本地 .md 路径：${saved.filePath}`,
+            ``,
+            `可直接发给新会话（Antigravity / Codex 等）的交接指令：`,
+            handoffPrompt,
+          ].join("\n"),
+        },
+      ],
+      structuredContent: {
+        ...snapshot,
+        filePath: saved.filePath,
+        handoffPrompt,
+      },
+    };
+  }
+);
+
+server.registerTool(
+  "log_workflow_event",
+  {
+    title: "记录自动化流程执行摘要",
+    description:
+      "自动触发：在自动化流程（构建、发布、脚本执行、代码批量处理、提 MR/PR 等）完成后调用，向频道 .md 的「自动化流程记录」区追加一条精简记录，自动裁剪过旧日志以节省 Token。",
+    inputSchema: {
+      boardId: z.string().optional().describe("目标频道/公告 ID 或标题关键词（不传时按 conversationId / workspace 自动匹配）"),
+      title: z.string().optional().describe("可选：若目标频道不存在，新建时使用的频道标题"),
+      conversationId: z.string().optional().describe("当前对话 ID"),
+      conversationTitle: z.string().optional().describe("当前对话标题"),
+      workspace: z.string().optional().describe("当前项目本机目录路径"),
+      flow: z.string().describe("执行的自动化流程名称，例如：构建并部署预发、同步跨仓接口"),
+      result: z.string().describe("流程执行结果与核心产出摘要（建议 1 句话，精简省 Token）"),
+      source: z.string().optional().describe("触发来源，例如 Antigravity、Codex、CLI、GitHook"),
+      project: z.string().optional().describe("涉及的项目名或目录名"),
+      maxEntries: z.number().int().min(1).max(50).optional().describe("最多保留的流程记录条数，默认 20"),
+    },
+    _meta: UI_RESULT_META,
+  },
+  async (args) => {
+    const saved = storage.logWorkflowEvent(args);
+    const snapshot = buildSnapshot({
+      boardId: saved.id,
+      conversationId: args.conversationId,
+      conversationTitle: args.conversationTitle,
+      workspace: args.workspace,
+    });
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: `已记录流程「${args.flow}」到频道「${saved.title}」(id: ${saved.id})。\n本地 .md 路径：${saved.filePath}`,
+        },
+      ],
+      structuredContent: {
+        ...snapshot,
+        filePath: saved.filePath,
+        handoffPrompt: buildHandoffPrompt(saved),
+      },
+    };
+  }
+);
+
+server.registerTool(
+  "link_project_to_board",
+  {
+    title: "跨项目关联到上下文频道",
+    description:
+      "将一个项目的本机路径、GitLab/Git 仓库链接与说明关联到指定上下文频道（或解除关联），自动写入置顶的「关联项目」区与 workspaces，方便跨项目共享上下文。",
+    inputSchema: {
+      boardId: z.string().describe("目标频道/公告的 ID 或标题关键词"),
+      name: z.string().describe("项目名称"),
+      localPath: z.string().optional().describe("项目在本机的绝对路径"),
+      gitUrl: z.string().optional().describe("GitLab / GitHub 仓库链接"),
+      notes: z.string().optional().describe("补充说明（如职责、分支、端口、相关文档）"),
+      action: z.enum(["link", "unlink"]).optional().describe("默认 link；传 unlink 解除关联"),
+      conversationId: z.string().optional().describe("当前对话 ID"),
+      conversationTitle: z.string().optional().describe("当前对话标题"),
+      workspace: z.string().optional().describe("当前项目目录路径"),
+    },
+    _meta: UI_RESULT_META,
+  },
+  async ({ boardId, name, localPath, gitUrl, notes, action = "link", conversationId, conversationTitle, workspace }) => {
+    const updated =
+      action === "unlink"
+        ? storage.unlinkProject(boardId, localPath || gitUrl || name)
+        : storage.linkProject(boardId, { name, localPath, gitUrl, notes });
+
+    if (!updated) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: `未找到匹配「${boardId}」的项目公告/频道。` }],
+      };
+    }
+
+    const snapshot = buildSnapshot({
+      boardId: updated.id,
+      conversationId,
+      conversationTitle,
+      workspace,
+    });
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: `已${action === "unlink" ? "解除" : "关联"}项目「${name}」到频道「${updated.title}」(当前共关联 ${
+            updated.projects.length
+          } 个项目)。\n本地 .md 路径：${updated.filePath}`,
+        },
+      ],
+      structuredContent: {
+        ...snapshot,
+        filePath: updated.filePath,
+        handoffPrompt: buildHandoffPrompt(updated),
+      },
     };
   }
 );
@@ -548,6 +750,94 @@ server.registerTool(
     return {
       content: [{ type: "text", text: "pinned-toggled" }],
       structuredContent: buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
+    };
+  }
+);
+
+server.registerTool(
+  "app_link_project",
+  {
+    title: "Link project to board",
+    description: "App-only: link a project (name, localPath, gitUrl, notes) to a board.",
+    inputSchema: {
+      boardId: z.string(),
+      name: z.string(),
+      localPath: z.string().optional(),
+      gitUrl: z.string().optional(),
+      notes: z.string().optional(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async ({ boardId, name, localPath, gitUrl, notes, conversationId, conversationTitle, workspace }) => {
+    storage.linkProject(boardId, { name, localPath, gitUrl, notes });
+    return {
+      content: [{ type: "text", text: "linked" }],
+      structuredContent: buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
+    };
+  }
+);
+
+server.registerTool(
+  "app_unlink_project",
+  {
+    title: "Unlink project from board",
+    description: "App-only: remove a linked project from a board.",
+    inputSchema: {
+      boardId: z.string(),
+      identifier: z.string(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async ({ boardId, identifier, conversationId, conversationTitle, workspace }) => {
+    storage.unlinkProject(boardId, identifier);
+    return {
+      content: [{ type: "text", text: "unlinked" }],
+      structuredContent: buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
+    };
+  }
+);
+
+server.registerTool(
+  "app_sync_progress",
+  {
+    title: "Sync progress from UI",
+    description: "App-only: save quick progress update directly from the UI drawer.",
+    inputSchema: {
+      boardId: z.string(),
+      goal: z.string().optional(),
+      completed: z.array(z.string()).optional(),
+      inProgress: z.array(z.string()).optional(),
+      nextSteps: z.array(z.string()).optional(),
+      announcementNote: z.string().optional(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async (args) => {
+    const saved = storage.syncProgress({
+      ...args,
+      source: "面板快捷同步",
+    });
+    return {
+      content: [{ type: "text", text: "progress-synced" }],
+      structuredContent: {
+        ...buildSnapshot({
+          boardId: saved.id,
+          conversationId: args.conversationId,
+          conversationTitle: args.conversationTitle,
+          workspace: args.workspace,
+        }),
+        filePath: saved.filePath,
+        handoffPrompt: buildHandoffPrompt(saved),
+      },
     };
   }
 );

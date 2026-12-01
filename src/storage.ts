@@ -8,6 +8,19 @@ export interface ConversationBinding {
   title?: string;
 }
 
+export interface ProjectLink {
+  name: string;
+  localPath?: string;
+  gitUrl?: string;
+  notes?: string;
+}
+
+export interface DocLink {
+  title: string;
+  url: string;
+  notes?: string;
+}
+
 export interface BoardMeta {
   id: string;
   title: string;
@@ -15,6 +28,8 @@ export interface BoardMeta {
   pinned: boolean;
   conversations: ConversationBinding[];
   workspaces: string[];
+  projects: ProjectLink[];
+  docs: DocLink[];
   updatedAt: string;
   filePath: string;
   preview: string;
@@ -31,6 +46,8 @@ export interface SaveBoardInput {
   pinned?: boolean;
   conversations?: ConversationBinding[];
   workspaces?: string[];
+  projects?: ProjectLink[];
+  docs?: DocLink[];
   content: string;
   append?: boolean;
 }
@@ -47,20 +64,73 @@ export interface ResolvedBoardResult {
   matchedBy: "boardId" | "conversation" | "workspace" | "default" | "none";
 }
 
-const DEFAULT_SAMPLE_CONTENT = `## 常用入口
-- Git 仓库: https://github.com/your-org/your-repo
-- 需求文档: https://wiki.example.com/prd
-- 技术方案: https://wiki.example.com/tech-design
-- UI 设计稿: https://mastergo.com/file/example
+export interface SyncProgressInput {
+  boardId?: string;
+  title?: string;
+  tags?: string[];
+  conversationId?: string;
+  conversationTitle?: string;
+  workspace?: string;
+  source?: string;
+  goal?: string;
+  completed?: string[];
+  inProgress?: string[];
+  blockers?: string[];
+  decisions?: string[];
+  nextSteps?: string[];
+  summary?: string;
+  announcementNote?: string;
+  projects?: ProjectLink[];
+  docs?: DocLink[];
+}
 
-## 关键标识与环境
-- 项目 PID: demo_pid_123456
-- 预发环境: https://staging.example.com
-- 线上环境: https://prod.example.com
+export interface LogWorkflowInput {
+  boardId?: string;
+  title?: string;
+  conversationId?: string;
+  conversationTitle?: string;
+  workspace?: string;
+  flow: string;
+  result: string;
+  source?: string;
+  project?: string;
+  maxEntries?: number;
+}
 
-## 备注
-> 点击右上角「编辑」可直接修改本公告；也可直接对 AI 说「绑定当前对话到这个公告」或「打开本对话公告」。
-> 所有项目公告以 Markdown 形式保存在本地共享目录中，Antigravity 与 Codex 自动实时同步。
+const SECTION_PINNED = "## 📌 项目公告";
+const SUBSECTION_PROJECTS = "### 🔗 关联项目";
+const SUBSECTION_DOCS = "### 📚 参考文档";
+const LEGACY_SECTION_PROJECTS = "## 🔗 关联项目";
+const SECTION_PROGRESS = "## 🚦 当前任务进度";
+const SECTION_WORKFLOW = "## ⚙️ 自动化流程记录";
+const SECTION_HANDOFF = "## 🔁 跨会话接力说明";
+
+const HANDOFF_FOOTER_BODY =
+  "> 本文件为跨 AI / 跨会话共享上下文频道。接手时请先对齐以上「项目公告（含关联项目与参考文档）」「当前任务进度」与「自动化流程记录」；推进任务或完成自动化流程后，请同步更新本文件（或调用 `sync_context_progress` / `log_workflow_event`）。";
+
+const DEFAULT_SAMPLE_CONTENT = `## 📌 项目公告
+项目PID: demo_pid_123456
+预发: https://staging.example.com
+线上: https://prod.example.com
+
+${SUBSECTION_PROJECTS}
+**示例仓库**
+git仓库: https://github.com/your-org/your-repo
+
+${SUBSECTION_DOCS}
+需求文档: https://wiki.example.com/prd
+技术方案: https://wiki.example.com/tech-design
+UI稿: https://mastergo.com/file/example
+
+${SECTION_PROGRESS}
+- **当前目标**: 示例频道，可点击顶部「⚡ 同步进度」或直接对 AI 说「同步当前进度」更新
+- **下一步**: 将本频道的 \`.md\` 文件路径发给新会话（Antigravity / Codex）即可一键同步上下文
+
+${SECTION_WORKFLOW}
+- 暂无自动化流程记录
+
+${SECTION_HANDOFF}
+${HANDOFF_FOOTER_BODY}
 `;
 
 export function resolveDataDir(cliArg?: string): string {
@@ -92,7 +162,11 @@ function slugify(input: string): string {
 }
 
 function sanitizeId(id: string): string {
-  const safe = id.trim().replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  const safe = id
+    .trim()
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
   return safe || `board-${Date.now().toString(36)}`;
 }
 
@@ -158,6 +232,90 @@ function parseConversationsValue(val: string): ConversationBinding[] {
   }
 }
 
+function parseProjectsValue(val: string): ProjectLink[] {
+  if (!val || val === "[]") return [];
+  try {
+    const parsed = JSON.parse(val);
+    if (!Array.isArray(parsed)) return [];
+    const rawList: ProjectLink[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const name = typeof item.name === "string" ? item.name.trim() : "";
+      const localPath = typeof item.localPath === "string" && item.localPath.trim() ? item.localPath.trim() : undefined;
+      const gitUrl = typeof item.gitUrl === "string" && item.gitUrl.trim() ? item.gitUrl.trim() : undefined;
+      const notes = typeof item.notes === "string" && item.notes.trim() ? item.notes.trim() : undefined;
+      if (name || localPath || gitUrl) {
+        rawList.push({
+          name: name || (localPath ? path.basename(localPath) : gitUrl || "未命名项目"),
+          ...(localPath ? { localPath } : {}),
+          ...(gitUrl ? { gitUrl } : {}),
+          ...(notes ? { notes } : {}),
+        });
+      }
+    }
+    return normalizeProjects(rawList);
+  } catch {
+    return [];
+  }
+}
+
+function parseDocsValue(val: string): DocLink[] {
+  if (!val || val === "[]") return [];
+  try {
+    const parsed = JSON.parse(val);
+    if (!Array.isArray(parsed)) return [];
+    const rawList: DocLink[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const title = typeof item.title === "string" ? item.title.trim() : "";
+      const url = typeof item.url === "string" ? item.url.trim() : "";
+      const notes = typeof item.notes === "string" && item.notes.trim() ? item.notes.trim() : undefined;
+      if (title || url) {
+        rawList.push({
+          title: title || url,
+          url: url || title,
+          ...(notes ? { notes } : {}),
+        });
+      }
+    }
+    return normalizeDocs(rawList);
+  } catch {
+    return [];
+  }
+}
+
+function normalizeDocs(list: DocLink[]): DocLink[] {
+  const out: DocLink[] = [];
+  for (const raw of list) {
+    const title = raw.title?.trim() || "";
+    const url = raw.url?.trim() || "";
+    const notes = raw.notes?.trim() || undefined;
+    if (!title && !url) continue;
+
+    const existingIdx = out.findIndex(
+      (d) =>
+        (url && d.url.toLowerCase() === url.toLowerCase()) ||
+        (title && d.title.toLowerCase() === title.toLowerCase())
+    );
+
+    if (existingIdx >= 0) {
+      const prev = out[existingIdx];
+      out[existingIdx] = {
+        title: title || prev.title,
+        url: url || prev.url,
+        ...(notes || prev.notes ? { notes: notes || prev.notes } : {}),
+      };
+    } else {
+      out.push({
+        title: title || url,
+        url: url || title,
+        ...(notes ? { notes } : {}),
+      });
+    }
+  }
+  return out;
+}
+
 function normalizeConversations(list: ConversationBinding[]): ConversationBinding[] {
   const map = new Map<string, ConversationBinding>();
   for (const item of list) {
@@ -183,6 +341,305 @@ function normalizeWorkspaces(list: string[]): string[] {
   return out;
 }
 
+function normalizeProjects(list: ProjectLink[]): ProjectLink[] {
+  const out: ProjectLink[] = [];
+  for (const raw of list) {
+    const localPath = raw.localPath?.trim() ? normalizeWorkspacePath(raw.localPath) : undefined;
+    const gitUrl = raw.gitUrl?.trim() || undefined;
+    const notes = raw.notes?.trim() || undefined;
+    const name = raw.name?.trim() || (localPath ? path.basename(localPath) : gitUrl || "");
+    if (!name && !localPath && !gitUrl) continue;
+
+    const existingIdx = out.findIndex(
+      (p) =>
+        (localPath && p.localPath && p.localPath === localPath) ||
+        (gitUrl && p.gitUrl && p.gitUrl.toLowerCase() === gitUrl.toLowerCase()) ||
+        (name && p.name.toLowerCase() === name.toLowerCase())
+    );
+
+    if (existingIdx >= 0) {
+      const prev = out[existingIdx];
+      out[existingIdx] = {
+        name: name || prev.name,
+        ...(localPath || prev.localPath ? { localPath: localPath || prev.localPath } : {}),
+        ...(gitUrl || prev.gitUrl ? { gitUrl: gitUrl || prev.gitUrl } : {}),
+        ...(notes || prev.notes ? { notes: notes || prev.notes } : {}),
+      };
+    } else {
+      out.push({
+        name,
+        ...(localPath ? { localPath } : {}),
+        ...(gitUrl ? { gitUrl } : {}),
+        ...(notes ? { notes } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+function formatLocalTimestamp(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${y}-${m}-${d} ${hh}:${mm}`;
+}
+
+function findSectionRange(content: string, heading: string): { start: number; end: number } | null {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  let startLine = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() === heading) {
+      startLine = i;
+      break;
+    }
+  }
+  if (startLine === -1) return null;
+
+  let endLine = lines.length;
+  for (let i = startLine + 1; i < lines.length; i++) {
+    if (/^##\s+/.test(lines[i])) {
+      endLine = i;
+      break;
+    }
+  }
+  return { start: startLine, end: endLine };
+}
+
+function getSectionBody(content: string, heading: string): string | null {
+  const normalized = content.replace(/\r\n/g, "\n");
+  const range = findSectionRange(normalized, heading);
+  if (!range) return null;
+  const lines = normalized.split("\n");
+  return lines
+    .slice(range.start + 1, range.end)
+    .join("\n")
+    .trim();
+}
+
+function upsertMarkdownSection(
+  content: string,
+  heading: string,
+  body: string,
+  insertBeforeHeadings: string[] = []
+): string {
+  const normalized = content.replace(/\r\n/g, "\n").trimEnd();
+  const sectionBlock = `${heading}\n${body.trim()}`;
+  const range = findSectionRange(normalized, heading);
+
+  if (range) {
+    const lines = normalized.split("\n");
+    const before = lines.slice(0, range.start).join("\n").trimEnd();
+    const after = lines.slice(range.end).join("\n").trimStart();
+    return [before, sectionBlock, after].filter(Boolean).join("\n\n");
+  }
+
+  // Insert before the first matching anchor heading if present
+  const lines = normalized.split("\n");
+  let anchorLine = -1;
+  for (const anchor of insertBeforeHeadings) {
+    const anchorRange = findSectionRange(normalized, anchor);
+    if (anchorRange && (anchorLine === -1 || anchorRange.start < anchorLine)) {
+      anchorLine = anchorRange.start;
+    }
+  }
+
+  if (anchorLine !== -1) {
+    const before = lines.slice(0, anchorLine).join("\n").trimEnd();
+    const after = lines.slice(anchorLine).join("\n").trimStart();
+    return [before, sectionBlock, after].filter(Boolean).join("\n\n");
+  }
+
+  return normalized ? `${normalized}\n\n${sectionBlock}` : sectionBlock;
+}
+
+function removeMarkdownSection(content: string, heading: string): string {
+  const normalized = content.replace(/\r\n/g, "\n").trimEnd();
+  const range = findSectionRange(normalized, heading);
+  if (!range) return normalized;
+  const lines = normalized.split("\n");
+  const before = lines.slice(0, range.start).join("\n").trimEnd();
+  const after = lines.slice(range.end).join("\n").trimStart();
+  return [before, after].filter(Boolean).join("\n\n");
+}
+
+function findSubsectionRange(sectionBody: string, subheading: string): { start: number; end: number } | null {
+  const lines = sectionBody.replace(/\r\n/g, "\n").split("\n");
+  let startLine = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() === subheading) {
+      startLine = i;
+      break;
+    }
+  }
+  if (startLine === -1) return null;
+
+  let endLine = lines.length;
+  for (let i = startLine + 1; i < lines.length; i++) {
+    if (/^#{2,3}\s+/.test(lines[i])) {
+      endLine = i;
+      break;
+    }
+  }
+  return { start: startLine, end: endLine };
+}
+
+function upsertSubsectionInsidePinned(
+  content: string,
+  subheading: string,
+  body: string | null,
+  insertBeforeSubheadings: string[] = []
+): string {
+  const existingPinned = getSectionBody(content, SECTION_PINNED);
+
+  if (!body || !body.trim()) {
+    if (existingPinned === null) return content;
+    const range = findSubsectionRange(existingPinned, subheading);
+    if (!range) return content;
+    const lines = existingPinned.split("\n");
+    const before = lines.slice(0, range.start).join("\n").trimEnd();
+    const after = lines.slice(range.end).join("\n").trimStart();
+    const nextPinnedBody = [before, after].filter(Boolean).join("\n\n");
+    return upsertMarkdownSection(content, SECTION_PINNED, nextPinnedBody, [
+      SECTION_PROGRESS,
+      SECTION_WORKFLOW,
+      SECTION_HANDOFF,
+    ]);
+  }
+
+  const block = `${subheading}\n${body.trim()}`;
+
+  if (existingPinned !== null) {
+    const range = findSubsectionRange(existingPinned, subheading);
+    let nextPinnedBody: string;
+    if (range) {
+      const lines = existingPinned.split("\n");
+      const before = lines.slice(0, range.start).join("\n").trimEnd();
+      const after = lines.slice(range.end).join("\n").trimStart();
+      nextPinnedBody = [before, block, after].filter(Boolean).join("\n\n");
+    } else {
+      let anchorLine = -1;
+      for (const anchor of insertBeforeSubheadings) {
+        const r = findSubsectionRange(existingPinned, anchor);
+        if (r && (anchorLine === -1 || r.start < anchorLine)) {
+          anchorLine = r.start;
+        }
+      }
+      if (anchorLine !== -1) {
+        const lines = existingPinned.split("\n");
+        const before = lines.slice(0, anchorLine).join("\n").trimEnd();
+        const after = lines.slice(anchorLine).join("\n").trimStart();
+        nextPinnedBody = [before, block, after].filter(Boolean).join("\n\n");
+      } else {
+        nextPinnedBody = existingPinned ? `${existingPinned.trimEnd()}\n\n${block}` : block;
+      }
+    }
+    return upsertMarkdownSection(content, SECTION_PINNED, nextPinnedBody, [
+      SECTION_PROGRESS,
+      SECTION_WORKFLOW,
+      SECTION_HANDOFF,
+    ]);
+  }
+
+  return upsertMarkdownSection(content, SECTION_PINNED, block, [
+    SECTION_PROGRESS,
+    SECTION_WORKFLOW,
+    SECTION_HANDOFF,
+  ]);
+}
+
+function upsertProjectsInsidePinned(content: string, projects: ProjectLink[]): string {
+  const work = removeMarkdownSection(content, LEGACY_SECTION_PROJECTS);
+  return upsertSubsectionInsidePinned(
+    work,
+    SUBSECTION_PROJECTS,
+    projects.length > 0 ? renderProjectsSection(projects) : null,
+    [SUBSECTION_DOCS]
+  );
+}
+
+function upsertDocsInsidePinned(content: string, docs: DocLink[]): string {
+  return upsertSubsectionInsidePinned(
+    content,
+    SUBSECTION_DOCS,
+    docs.length > 0 ? renderDocsSection(docs) : null
+  );
+}
+
+function appendNoteInsidePinned(content: string, note: string): string {
+  const trimmedNote = note.trim();
+  if (!trimmedNote) return content;
+
+  const existingPinned = getSectionBody(content, SECTION_PINNED);
+  if (existingPinned !== null) {
+    let firstSubStart = -1;
+    for (const sub of [SUBSECTION_PROJECTS, SUBSECTION_DOCS]) {
+      const r = findSubsectionRange(existingPinned, sub);
+      if (r && (firstSubStart === -1 || r.start < firstSubStart)) {
+        firstSubStart = r.start;
+      }
+    }
+    let mergedPinned: string;
+    if (firstSubStart !== -1) {
+      const lines = existingPinned.split("\n");
+      const before = lines.slice(0, firstSubStart).join("\n").trimEnd();
+      const subAndAfter = lines.slice(firstSubStart).join("\n").trimStart();
+      const withNote = before ? `${before}\n${trimmedNote}` : trimmedNote;
+      mergedPinned = `${withNote}\n\n${subAndAfter}`;
+    } else {
+      mergedPinned = existingPinned ? `${existingPinned}\n${trimmedNote}` : trimmedNote;
+    }
+    return upsertMarkdownSection(content, SECTION_PINNED, mergedPinned, [
+      SECTION_PROGRESS,
+      SECTION_WORKFLOW,
+      SECTION_HANDOFF,
+    ]);
+  }
+
+  // Legacy board without explicit pinned heading: insert before progress/workflow/handoff
+  const insertBefore = [SECTION_PROGRESS, SECTION_WORKFLOW, SECTION_HANDOFF];
+  let anchorLine = -1;
+  const normalized = content.replace(/\r\n/g, "\n");
+  for (const anchor of insertBefore) {
+    const r = findSectionRange(normalized, anchor);
+    if (r && (anchorLine === -1 || r.start < anchorLine)) {
+      anchorLine = r.start;
+    }
+  }
+  if (anchorLine !== -1) {
+    const lines = normalized.split("\n");
+    const before = lines.slice(0, anchorLine).join("\n").trimEnd();
+    const after = lines.slice(anchorLine).join("\n").trimStart();
+    return [before, trimmedNote, after].filter(Boolean).join("\n\n");
+  }
+  return `${normalized.trimEnd()}\n\n${trimmedNote}`;
+}
+
+function renderProjectsSection(projects: ProjectLink[]): string {
+  return projects
+    .map((p) => {
+      const lines: string[] = [`**${p.name}**${p.notes ? `（${p.notes}）` : ""}`];
+      if (p.localPath) lines.push(`本机路径: \`${p.localPath}\``);
+      if (p.gitUrl) lines.push(`git仓库: ${p.gitUrl}`);
+      return lines.join("\n");
+    })
+    .join("\n\n");
+}
+
+function renderDocsSection(docs: DocLink[]): string {
+  return docs
+    .map((d) => {
+      const base = `${d.title}: ${d.url}`;
+      return d.notes ? `${base}（${d.notes}）` : base;
+    })
+    .join("\n");
+}
+
+function ensureHandoffFooter(content: string): string {
+  return upsertMarkdownSection(content, SECTION_HANDOFF, HANDOFF_FOOTER_BODY);
+}
+
 function parseFrontmatter(raw: string, fallbackId: string, fileStat: fs.Stats): Omit<Board, "filePath" | "preview"> {
   const normalized = raw.replace(/\r\n/g, "\n");
   if (!normalized.startsWith("---\n")) {
@@ -193,6 +650,8 @@ function parseFrontmatter(raw: string, fallbackId: string, fileStat: fs.Stats): 
       pinned: false,
       conversations: [],
       workspaces: [],
+      projects: [],
+      docs: [],
       updatedAt: fileStat.mtime.toISOString(),
       content: normalized.trim(),
     };
@@ -207,6 +666,8 @@ function parseFrontmatter(raw: string, fallbackId: string, fileStat: fs.Stats): 
       pinned: false,
       conversations: [],
       workspaces: [],
+      projects: [],
+      docs: [],
       updatedAt: fileStat.mtime.toISOString(),
       content: normalized.trim(),
     };
@@ -221,6 +682,8 @@ function parseFrontmatter(raw: string, fallbackId: string, fileStat: fs.Stats): 
   let pinned = false;
   let conversations: ConversationBinding[] = [];
   let workspaces: string[] = [];
+  let projects: ProjectLink[] = [];
+  let docs: DocLink[] = [];
   let updatedAt = fileStat.mtime.toISOString();
 
   for (const line of fmBlock.split("\n")) {
@@ -243,10 +706,14 @@ function parseFrontmatter(raw: string, fallbackId: string, fileStat: fs.Stats): 
       conversations = parseConversationsValue(val);
     } else if (key === "workspaces") {
       workspaces = normalizeWorkspaces(parseStringArrayValue(val));
+    } else if (key === "projects") {
+      projects = parseProjectsValue(val);
+    } else if (key === "docs") {
+      docs = parseDocsValue(val);
     }
   }
 
-  return { id, title, tags, pinned, conversations, workspaces, updatedAt, content: body };
+  return { id, title, tags, pinned, conversations, workspaces, projects, docs, updatedAt, content: body };
 }
 
 function serializeBoard(board: {
@@ -256,6 +723,8 @@ function serializeBoard(board: {
   pinned: boolean;
   conversations: ConversationBinding[];
   workspaces: string[];
+  projects: ProjectLink[];
+  docs: DocLink[];
   updatedAt: string;
   content: string;
 }): string {
@@ -267,6 +736,8 @@ function serializeBoard(board: {
     `pinned: ${board.pinned ? "true" : "false"}`,
     `conversations: ${JSON.stringify(board.conversations)}`,
     `workspaces: ${JSON.stringify(board.workspaces)}`,
+    `projects: ${JSON.stringify(board.projects)}`,
+    `docs: ${JSON.stringify(board.docs)}`,
     `updatedAt: ${JSON.stringify(board.updatedAt)}`,
     "---",
     "",
@@ -286,6 +757,10 @@ function atomicWrite(filePath: string, data: string): void {
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmpPath, data, "utf8");
   fs.renameSync(tmpPath, filePath);
+}
+
+export function buildHandoffPrompt(board: Pick<BoardMeta, "title" | "filePath">): string {
+  return `请先读取本地上下文频道文件 ${board.filePath}，对齐「${board.title}」的项目公告、关联项目、当前任务进度与自动化流程记录后再继续。`;
 }
 
 export class BoardStorage {
@@ -311,6 +786,8 @@ export class BoardStorage {
         pinned: true,
         conversations: [],
         workspaces: [],
+        projects: [],
+        docs: [],
         updatedAt: new Date().toISOString(),
         content: DEFAULT_SAMPLE_CONTENT,
       };
@@ -409,7 +886,11 @@ export class BoardStorage {
 
     let best: { meta: BoardMeta; score: number } | null = null;
     for (const meta of all) {
-      for (const ws of meta.workspaces) {
+      const candidatePaths = normalizeWorkspaces([
+        ...meta.workspaces,
+        ...meta.projects.map((p) => p.localPath || "").filter(Boolean),
+      ]);
+      for (const ws of candidatePaths) {
         if (norm === ws) {
           return meta;
         }
@@ -484,7 +965,12 @@ export class BoardStorage {
     const uniqueTags = Array.from(new Set(tags));
     const pinned = input.pinned ?? existing?.pinned ?? false;
     const conversations = normalizeConversations(input.conversations ?? existing?.conversations ?? []);
-    const workspaces = normalizeWorkspaces(input.workspaces ?? existing?.workspaces ?? []);
+    const projects = normalizeProjects(input.projects ?? existing?.projects ?? []);
+    const docs = normalizeDocs(input.docs ?? existing?.docs ?? []);
+    const workspaces = normalizeWorkspaces([
+      ...(input.workspaces ?? existing?.workspaces ?? []),
+      ...projects.map((p) => p.localPath || "").filter(Boolean),
+    ]);
     const updatedAt = new Date().toISOString();
 
     let nextContent = input.content;
@@ -499,6 +985,8 @@ export class BoardStorage {
       pinned,
       conversations,
       workspaces,
+      projects,
+      docs,
       updatedAt,
       content: nextContent,
     };
@@ -510,6 +998,257 @@ export class BoardStorage {
       filePath,
       preview: makePreview(payload.content),
     };
+  }
+
+  linkProject(boardId: string, project: ProjectLink): Board | null {
+    const target = this.getBoard(boardId);
+    if (!target) return null;
+
+    const nextProjects = normalizeProjects([...target.projects, project]);
+    const nextWorkspaces = normalizeWorkspaces([
+      ...target.workspaces,
+      ...nextProjects.map((p) => p.localPath || "").filter(Boolean),
+    ]);
+
+    let nextContent = upsertProjectsInsidePinned(target.content, nextProjects);
+    nextContent = ensureHandoffFooter(nextContent);
+
+    return this.saveBoard({
+      id: target.id,
+      title: target.title,
+      tags: target.tags,
+      pinned: target.pinned,
+      conversations: target.conversations,
+      workspaces: nextWorkspaces,
+      projects: nextProjects,
+      docs: target.docs,
+      content: nextContent,
+    });
+  }
+
+  unlinkProject(boardId: string, identifier: string): Board | null {
+    const target = this.getBoard(boardId);
+    if (!target) return null;
+    const q = identifier.trim().toLowerCase();
+    const normPath = normalizeWorkspacePath(identifier).toLowerCase();
+
+    const nextProjects = target.projects.filter((p) => {
+      if (p.name.toLowerCase() === q) return false;
+      if (p.gitUrl && p.gitUrl.toLowerCase() === q) return false;
+      if (p.localPath && (p.localPath.toLowerCase() === q || p.localPath.toLowerCase() === normPath)) return false;
+      return true;
+    });
+
+    const nextContent = upsertProjectsInsidePinned(target.content, nextProjects);
+
+    return this.saveBoard({
+      id: target.id,
+      title: target.title,
+      tags: target.tags,
+      pinned: target.pinned,
+      conversations: target.conversations,
+      workspaces: target.workspaces,
+      projects: nextProjects,
+      content: nextContent,
+    });
+  }
+
+  syncProgress(input: SyncProgressInput): Board {
+    const resolved = this.resolveBoard({
+      boardId: input.boardId,
+      conversationId: input.conversationId,
+      workspace: input.workspace,
+    });
+
+    let target: Board | null =
+      resolved.matchedBy === "boardId" ||
+      resolved.matchedBy === "conversation" ||
+      resolved.matchedBy === "workspace"
+        ? resolved.board
+        : null;
+
+    if (!target) {
+      const title = input.title?.trim() || input.boardId?.trim() || "未命名上下文频道";
+      target = this.saveBoard({
+        id: input.boardId,
+        title,
+        tags: input.tags ?? ["上下文频道"],
+        content: `## 📌 项目公告\n- 创建时间: ${formatLocalTimestamp()}\n`,
+      });
+    }
+
+    let nextProjects = target.projects;
+    if (input.projects && input.projects.length > 0) {
+      nextProjects = normalizeProjects([...target.projects, ...input.projects]);
+    }
+
+    let nextDocs = target.docs;
+    if (input.docs && input.docs.length > 0) {
+      nextDocs = normalizeDocs([...target.docs, ...input.docs]);
+    }
+
+    let nextWorkspaces = normalizeWorkspaces([
+      ...target.workspaces,
+      ...(input.workspace ? [input.workspace] : []),
+      ...nextProjects.map((p) => p.localPath || "").filter(Boolean),
+    ]);
+
+    let nextContent = target.content;
+
+    // Optional additive note to pinned announcement (never overwrites existing announcement)
+    if (input.announcementNote && input.announcementNote.trim()) {
+      nextContent = appendNoteInsidePinned(nextContent, input.announcementNote);
+    }
+
+    if (nextProjects.length > 0) {
+      nextContent = upsertProjectsInsidePinned(nextContent, nextProjects);
+    }
+
+    if (nextDocs.length > 0) {
+      nextContent = upsertDocsInsidePinned(nextContent, nextDocs);
+    }
+
+    // Build concise progress block
+    const progressLines: string[] = [];
+    const sourceLabel = input.source?.trim() ? `（来源: ${input.source.trim()}）` : "";
+    progressLines.push(`- **最近同步**: ${formatLocalTimestamp()}${sourceLabel}`);
+    if (input.goal?.trim()) {
+      progressLines.push(`- **当前目标**: ${input.goal.trim()}`);
+    }
+    if (input.summary?.trim()) {
+      progressLines.push(`- **阶段摘要**: ${input.summary.trim()}`);
+    }
+    if (input.completed && input.completed.length > 0) {
+      progressLines.push(`- **已完成**:`);
+      for (const item of input.completed.map((s) => s.trim()).filter(Boolean)) {
+        progressLines.push(`  - [x] ${item}`);
+      }
+    }
+    if (input.inProgress && input.inProgress.length > 0) {
+      progressLines.push(`- **进行中**:`);
+      for (const item of input.inProgress.map((s) => s.trim()).filter(Boolean)) {
+        progressLines.push(`  - [ ] ${item}`);
+      }
+    }
+    if (input.blockers && input.blockers.length > 0) {
+      progressLines.push(`- **卡点/待确认**:`);
+      for (const item of input.blockers.map((s) => s.trim()).filter(Boolean)) {
+        progressLines.push(`  - ${item}`);
+      }
+    }
+    if (input.decisions && input.decisions.length > 0) {
+      progressLines.push(`- **关键决策**:`);
+      for (const item of input.decisions.map((s) => s.trim()).filter(Boolean)) {
+        progressLines.push(`  - ${item}`);
+      }
+    }
+    if (input.nextSteps && input.nextSteps.length > 0) {
+      progressLines.push(`- **下一步**:`);
+      for (const item of input.nextSteps.map((s) => s.trim()).filter(Boolean)) {
+        progressLines.push(`  - ${item}`);
+      }
+    }
+
+    nextContent = upsertMarkdownSection(nextContent, SECTION_PROGRESS, progressLines.join("\n"), [
+      SECTION_WORKFLOW,
+      SECTION_HANDOFF,
+    ]);
+    nextContent = ensureHandoffFooter(nextContent);
+
+    let saved = this.saveBoard({
+      id: target.id,
+      title: input.title?.trim() || target.title,
+      tags: input.tags ? Array.from(new Set([...target.tags, ...input.tags])) : target.tags,
+      pinned: target.pinned,
+      conversations: target.conversations,
+      workspaces: nextWorkspaces,
+      projects: nextProjects,
+      docs: nextDocs,
+      content: nextContent,
+    });
+
+    if (input.conversationId && input.conversationId.trim()) {
+      saved =
+        this.bindConversation(saved.id, {
+          id: input.conversationId,
+          title: input.conversationTitle,
+        }) || saved;
+    }
+
+    return saved;
+  }
+
+  logWorkflowEvent(input: LogWorkflowInput): Board {
+    const resolved = this.resolveBoard({
+      boardId: input.boardId,
+      conversationId: input.conversationId,
+      workspace: input.workspace,
+    });
+
+    let target: Board | null =
+      resolved.matchedBy === "boardId" ||
+      resolved.matchedBy === "conversation" ||
+      resolved.matchedBy === "workspace"
+        ? resolved.board
+        : null;
+
+    if (!target) {
+      const title = input.title?.trim() || input.boardId?.trim() || "未命名上下文频道";
+      target = this.saveBoard({
+        id: input.boardId,
+        title,
+        tags: ["上下文频道"],
+        content: `## 📌 项目公告\n- 创建时间: ${formatLocalTimestamp()}\n`,
+      });
+    }
+
+    const maxEntries = Math.max(1, Math.min(50, input.maxEntries ?? 20));
+    const existingBody = getSectionBody(target.content, SECTION_WORKFLOW) || "";
+    const existingEntries = existingBody
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith("- ") && !l.includes("暂无自动化流程记录"));
+
+    const metaParts: string[] = [];
+    if (input.source?.trim()) metaParts.push(input.source.trim());
+    if (input.project?.trim()) metaParts.push(input.project.trim());
+    const metaTag = metaParts.length > 0 ? ` (${metaParts.join(" / ")})` : "";
+    const newEntry = `- [${formatLocalTimestamp()}] **${input.flow.trim()}**${metaTag}: ${input.result
+      .trim()
+      .replace(/\s+/g, " ")}`;
+
+    const trimmedEntries = [newEntry, ...existingEntries].slice(0, maxEntries);
+
+    let nextContent = upsertMarkdownSection(target.content, SECTION_WORKFLOW, trimmedEntries.join("\n"), [
+      SECTION_HANDOFF,
+    ]);
+    nextContent = ensureHandoffFooter(nextContent);
+
+    const nextWorkspaces = normalizeWorkspaces([
+      ...target.workspaces,
+      ...(input.workspace ? [input.workspace] : []),
+    ]);
+
+    let saved = this.saveBoard({
+      id: target.id,
+      title: target.title,
+      tags: target.tags,
+      pinned: target.pinned,
+      conversations: target.conversations,
+      workspaces: nextWorkspaces,
+      projects: target.projects,
+      content: nextContent,
+    });
+
+    if (input.conversationId && input.conversationId.trim()) {
+      saved =
+        this.bindConversation(saved.id, {
+          id: input.conversationId,
+          title: input.conversationTitle,
+        }) || saved;
+    }
+
+    return saved;
   }
 
   bindConversation(boardId: string, binding: ConversationBinding): Board | null {
@@ -530,6 +1269,7 @@ export class BoardStorage {
           pinned: other.pinned,
           conversations: other.conversations.filter((c) => c.id !== convId),
           workspaces: other.workspaces,
+          projects: other.projects,
           content: other.content,
         });
       }
@@ -547,6 +1287,7 @@ export class BoardStorage {
       pinned: target.pinned,
       conversations: updatedConvs,
       workspaces: target.workspaces,
+      projects: target.projects,
       content: target.content,
     });
   }
@@ -562,6 +1303,7 @@ export class BoardStorage {
       pinned: target.pinned,
       conversations: target.conversations.filter((c) => c.id !== convId),
       workspaces: target.workspaces,
+      projects: target.projects,
       content: target.content,
     });
   }
@@ -579,6 +1321,7 @@ export class BoardStorage {
       pinned: target.pinned,
       conversations: target.conversations,
       workspaces: normalizeWorkspaces([...target.workspaces, norm]),
+      projects: target.projects,
       content: target.content,
     });
   }
@@ -594,6 +1337,7 @@ export class BoardStorage {
       pinned: target.pinned,
       conversations: target.conversations,
       workspaces: target.workspaces.filter((w) => w !== norm),
+      projects: target.projects,
       content: target.content,
     });
   }
@@ -608,6 +1352,7 @@ export class BoardStorage {
       pinned: !existing.pinned,
       conversations: existing.conversations,
       workspaces: existing.workspaces,
+      projects: existing.projects,
       content: existing.content,
     });
   }

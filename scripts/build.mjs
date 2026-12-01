@@ -43,4 +43,19 @@ await esbuild.build({
 });
 
 fs.chmodSync(path.join(distDir, "server.mjs"), 0o755);
-console.log("Built dist/app.html and dist/server.mjs successfully.");
+
+// 3. Bundle lightweight CLI for hooks & automation workflows
+await esbuild.build({
+  entryPoints: [path.join(rootDir, "src/cli.ts")],
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  target: ["node20"],
+  outfile: path.join(distDir, "cli.mjs"),
+  banner: {
+    js: ["#!/usr/bin/env node"].join("\n"),
+  },
+});
+
+fs.chmodSync(path.join(distDir, "cli.mjs"), 0o755);
+console.log("Built dist/app.html, dist/server.mjs, and dist/cli.mjs successfully.");

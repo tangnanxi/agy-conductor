@@ -1,0 +1,30 @@
+{
+  "project-board-sync-reminder": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/sync-reminder.mjs",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command|.*sync_context_progress.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/sync-reminder.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/sync-reminder.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}
