@@ -77,7 +77,7 @@ interface Snapshot {
   context?: ActiveContext;
 }
 
-const app = new App({ name: "Pinboard", version: "1.2.0" }, {});
+const app = new App({ name: "Pinboard", version: "1.3.0" }, {});
 
 let state: Snapshot = {
   dataDir: "",
@@ -92,30 +92,28 @@ let isEditing = false;
 let isCreating = false;
 let dirty = false;
 let searchQuery = "";
-let activeTagFilter = "";
 let pendingExternalSnapshot: Snapshot | null = null;
 let canUpdateContext = false;
 let canOpenLinks = false;
 let canSendMessage = false;
+let showSwitcher = false;
+let showMoreMenu = false;
+let showDetails = false;
 let showQuickSync = false;
 let showCloudSync = false;
-let showMoreMenu = false;
 let cloudSyncing = false;
 let syncInFlight = false;
 let autoSaveTimer: number | undefined;
 let autoSaveStatus = "";
 
-const tabsListEl = document.getElementById("tabsList")!;
-const searchInputEl = document.getElementById("searchInput") as HTMLInputElement;
-const newBoardBtnEl = document.getElementById("newBoardBtn")!;
+const topbarEl = document.getElementById("topbar")!;
+const switcherPopoverEl = document.getElementById("switcherPopover")!;
 const contextBannerEl = document.getElementById("contextBanner")!;
 const syncBannerEl = document.getElementById("syncBanner")!;
 const applyExternalBtnEl = document.getElementById("applyExternalBtn")!;
 const boardHeaderEl = document.getElementById("boardHeader")!;
 const quickSyncDrawerEl = document.getElementById("quickSyncDrawer")!;
 const boardBodyEl = document.getElementById("boardBody")!;
-const syncStatusTextEl = document.getElementById("syncStatusText")!;
-const dataDirTextEl = document.getElementById("dataDirText")!;
 const toastEl = document.getElementById("toast")!;
 
 let toastTimer: number | undefined;
@@ -169,15 +167,6 @@ function buildTopicCloudSyncPrompt(
   return `请结合当前会话的实际过程与细节，只聚焦以下我勾选的主题，提炼成一篇结构清晰、可直接给团队阅读的 Markdown 文档：\n${topicLines}\n\n提炼完成后，请调用 project-board 的 sync_to_cloud_doc 工具（mode: "topic", boardId: "${board.id}", provider: "${provider}"，传入合适的 customTitle 和 customContent，${targetHint}），并把生成的云文档链接发给我。`;
 }
 
-function buildAiCloudSyncPrompt(board: Pick<BoardMeta, "id" | "title" | "filePath" | "cloudDoc">): string {
-  const existing = board.cloudDoc?.docUrl ? `（已绑定云文档：${board.cloudDoc.docUrl}，请直接更新该文档）` : "";
-  return `请将本地上下文频道「${board.title}」(boardId: "${board.id}", 文件: ${board.filePath}) 的内容同步到云文档${existing}。可优先调用 project-board 的 sync_to_cloud_doc，或使用当前环境已安装的云文档 Skill/MCP 完成同步，并把云文档链接发给我。`;
-}
-
-function buildSummarizeConvPrompt(board: Pick<BoardMeta, "title" | "filePath">): string {
-  return `请帮我一键总结当前对话，按以下三部分输出精简清晰的中文总结：\n1. 核心目标与最终结论\n2. 关键改动与产出（涉及的文件/命令/链接）\n3. 遗留问题与下一步建议\n\n最后附带当前上下文频道「${board.title}」的本地文件路径（${board.filePath}），方便直接转发给新会话。`;
-}
-
 function buildLocateCurrentConvPrompt(): string {
   return `请调用 project-board 的 open_project_board 工具，务必传入当前对话的 conversationId、简短的 conversationTitle 以及当前 workspace（如有），帮我定位本对话对应的项目公告。`;
 }
@@ -229,10 +218,10 @@ function formatRelativeTime(iso: string): string {
   if (Number.isNaN(ts)) return iso;
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前`;
   const d = new Date(ts);
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(
     d.getMinutes()
   ).padStart(2, "0")}`;
 }
@@ -287,7 +276,7 @@ function maybeAppendCopyChip(rawLine: string, renderedHtml: string): string {
   if (!val || val.length > 300) return renderedHtml;
   const mdLinkMatch = val.match(/^\[[^\]]+\]\((https?:\/\/[^\s)]+)\)$/);
   const copyVal = mdLinkMatch ? mdLinkMatch[1] : val.replace(/^`|`$/g, "");
-  return `${renderedHtml}<button class="copy-chip" data-copy="${escapeHtml(copyVal)}" title="复制内容">复制</button>`;
+  return `${renderedHtml}<button class="copy-chip" data-copy="${escapeHtml(copyVal)}" title="复制">复制</button>`;
 }
 
 function renderMarkdown(md: string): string {
@@ -358,13 +347,13 @@ function renderMarkdown(md: string): string {
       let itemText = listMatch[2];
       let prefix = "";
       if (itemText.startsWith("[x] ") || itemText.startsWith("[X] ")) {
-        prefix = "✅ ";
+        prefix = "✓ ";
         itemText = itemText.slice(4);
       } else if (itemText.startsWith("[ ] ")) {
-        prefix = "⬜ ";
+        prefix = "○ ";
         itemText = itemText.slice(4);
       }
-      const style = indent ? ' style="margin-left:16px;list-style-type:circle"' : "";
+      const style = indent ? ' style="margin-left:14px;list-style-type:circle"' : "";
       out.push(`<li${style}>${prefix}${maybeAppendCopyChip(itemText, renderInlineMarkdown(itemText))}</li>`);
       continue;
     }
@@ -381,104 +370,309 @@ function renderMarkdown(md: string): string {
 }
 
 function getFilteredBoards(): BoardMeta[] {
-  return state.boards.filter((b) => {
-    if (activeTagFilter && !b.tags.includes(activeTagFilter)) {
-      return false;
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      return (
-        b.title.toLowerCase().includes(q) ||
-        b.id.toLowerCase().includes(q) ||
-        b.tags.some((t) => t.toLowerCase().includes(q)) ||
-        b.conversations.some(
-          (c) => c.id.toLowerCase().includes(q) || (c.title || "").toLowerCase().includes(q)
-        ) ||
-        b.workspaces.some((w) => w.toLowerCase().includes(q)) ||
-        (b.projects || []).some(
-          (p) =>
-            p.name.toLowerCase().includes(q) ||
-            (p.localPath || "").toLowerCase().includes(q) ||
-            (p.gitUrl || "").toLowerCase().includes(q)
-        ) ||
-        b.preview.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
+  if (!searchQuery.trim()) return state.boards;
+  const q = searchQuery.trim().toLowerCase();
+  return state.boards.filter(
+    (b) =>
+      b.title.toLowerCase().includes(q) ||
+      b.id.toLowerCase().includes(q) ||
+      b.tags.some((t) => t.toLowerCase().includes(q)) ||
+      b.conversations.some((c) => c.id.toLowerCase().includes(q) || (c.title || "").toLowerCase().includes(q)) ||
+      b.workspaces.some((w) => w.toLowerCase().includes(q)) ||
+      (b.projects || []).some(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.localPath || "").toLowerCase().includes(q) ||
+          (p.gitUrl || "").toLowerCase().includes(q)
+      ) ||
+      b.preview.toLowerCase().includes(q)
+  );
 }
 
-function renderTabs() {
-  const boards = getFilteredBoards();
-  tabsListEl.innerHTML = "";
-
-  if (boards.length === 0) {
-    const empty = document.createElement("span");
-    empty.style.fontSize = "12px";
-    empty.style.color = "var(--text-tertiary)";
-    empty.textContent = "无匹配项目";
-    tabsListEl.appendChild(empty);
+function renderTopbar() {
+  if (isEditing || isCreating) {
     return;
   }
 
-  for (const b of boards) {
-    const btn = document.createElement("button");
-    const isActive = !isCreating && state.activeBoard?.id === b.id;
-    const isBoundHere = boardMatchesCurrentConversation(b) || boardMatchesCurrentWorkspace(b);
-    const convNames = b.conversations.map((c) => shortConvLabel(c));
-    const convTagHtml =
-      b.conversations.length > 0
-        ? `<span class="tab-conv-tag" title="关联对话: ${escapeHtml(convNames.join(", "))}">💬 ${escapeHtml(
-            b.conversations.length === 1 ? convNames[0] : `${convNames[0]} +${b.conversations.length - 1}`
-          )}</span>`
-        : "";
-    btn.className = `tab-item${isActive ? " active" : ""}`;
-    btn.title = [
-      b.title,
-      isBoundHere ? "(当前对话/目录已绑定)" : "",
-      convNames.length ? `关联对话: ${convNames.join(", ")}` : "未绑定对话",
-      b.tags.length ? `标签: ${b.tags.join(", ")}` : "",
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    const badges = [
-      isBoundHere ? '<span class="tab-badge" title="已绑定当前对话/目录">🔗</span>' : "",
-      b.pinned ? '<span class="tab-badge">📌</span>' : "",
-    ].join("");
-    btn.innerHTML = `${badges}<span>${escapeHtml(b.title)}</span>${convTagHtml}`;
-    btn.addEventListener("click", () => {
-      if (isEditing && dirty && !window.confirm("当前修改尚未保存，确定切换项目吗？")) {
-        return;
+  const board = state.activeBoard;
+  const isBoundHere = Boolean(board && (boardMatchesCurrentConversation(board) || boardMatchesCurrentWorkspace(board)));
+  const titleText = board ? board.title : "Pinboard";
+
+  topbarEl.innerHTML = `
+    <button id="switcherToggleBtn" class="board-switcher-btn" title="切换公告（共 ${state.boards.length} 篇）">
+      <span class="bound-dot${isBoundHere ? " active" : ""}" title="${
+    isBoundHere ? "已绑定当前对话/目录" : "未绑定当前对话"
+  }"></span>
+      <span class="board-switcher-title">${escapeHtml(titleText)}</span>
+      <span class="board-switcher-caret">▾</span>
+    </button>
+    <div class="topbar-actions">
+      <button id="topNewBtn" class="tool-icon-btn" title="新建公告">＋</button>
+      ${
+        board
+          ? `<div class="more-menu-wrap">
+              <button id="moreMenuBtn" class="tool-icon-btn" title="更多操作">···</button>
+              <div id="moreMenu" class="more-menu${showMoreMenu ? " open" : ""}">
+                <button id="openInEditorBtn" class="more-menu-item">在编辑器中打开 (.md)</button>
+                <button id="menuCopyPathBtn" class="more-menu-item">复制本地 .md 路径</button>
+                ${
+                  !boardMatchesCurrentConversation(board) && (activeContext.conversationId || canSendMessage)
+                    ? `<button id="menuBindConvBtn" class="more-menu-item">绑定当前对话到此公告</button>`
+                    : ""
+                }
+                ${canSendMessage ? `<button id="startNewConvBtn" class="more-menu-item">基于此公告开新对话</button>` : ""}
+                ${canUpdateContext ? `<button id="attachCtxBtn" class="more-menu-item">带入下一条对话上下文</button>` : ""}
+                <div class="more-menu-divider"></div>
+                <button id="pinBtn" class="more-menu-item">${board.pinned ? "取消置顶" : "置顶此公告"}</button>
+                <button id="refreshBtn" class="more-menu-item">立即刷新</button>
+                <div class="more-menu-divider"></div>
+                <button id="menuDeleteBtn" class="more-menu-item danger">删除此公告</button>
+              </div>
+            </div>`
+          : ""
       }
-      void selectBoard(b.id);
+    </div>
+  `;
+
+  document.getElementById("switcherToggleBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    showMoreMenu = false;
+    showSwitcher = !showSwitcher;
+    renderSwitcherPopover();
+  });
+
+  document.getElementById("topNewBtn")?.addEventListener("click", startCreate);
+
+  document.getElementById("moreMenuBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    showSwitcher = false;
+    switcherPopoverEl.classList.remove("open");
+    showMoreMenu = !showMoreMenu;
+    document.getElementById("moreMenu")?.classList.toggle("open", showMoreMenu);
+  });
+
+  if (board) {
+    document.getElementById("openInEditorBtn")?.addEventListener("click", () => {
+      showMoreMenu = false;
+      void openFileInNativeEditor(board.filePath);
     });
-    tabsListEl.appendChild(btn);
+
+    document.getElementById("menuCopyPathBtn")?.addEventListener("click", () => {
+      showMoreMenu = false;
+      void copyText(board.filePath, "已复制本地 .md 路径");
+    });
+
+    document.getElementById("menuBindConvBtn")?.addEventListener("click", async () => {
+      showMoreMenu = false;
+      await triggerBindCurrentConv(board);
+    });
+
+    document.getElementById("startNewConvBtn")?.addEventListener("click", async () => {
+      showMoreMenu = false;
+      const handoffPrompt = buildHandoffPrompt(board);
+      try {
+        const res = (await app.sendMessage({
+          role: "user",
+          content: [{ type: "text", text: handoffPrompt }],
+          _meta: { "com.google.antigravity/message": { target: "new" } },
+        } as Parameters<typeof app.sendMessage>[0])) as {
+          isError?: boolean;
+          _meta?: Record<string, { conversationId?: string }>;
+        };
+        if (!res?.isError) {
+          const newConvId = res?._meta?.["com.google.antigravity/message"]?.conversationId;
+          if (newConvId) {
+            await callAppTool("app_bind_context", {
+              boardId: board.id,
+              conversationId: newConvId,
+              conversationTitle: `${board.title} · 新对话`,
+              workspace: activeContext.workspace,
+            });
+            showToast("已基于此公告拉起新对话并自动绑定");
+          } else {
+            showToast("已基于此公告拉起新对话");
+          }
+          return;
+        }
+      } catch {
+        // fallback
+      }
+      await copyText(handoffPrompt, "已复制交接指令，粘贴到新对话继续");
+    });
+
+    document.getElementById("attachCtxBtn")?.addEventListener("click", async () => {
+      showMoreMenu = false;
+      try {
+        await app.updateModelContext({
+          content: [{ type: "text", text: `【项目公告：${board.title}】\n${board.content}` }],
+        });
+        showToast("已附到下一条消息上下文");
+      } catch {
+        showToast("当前界面不支持附带上下文");
+      }
+    });
+
+    document.getElementById("pinBtn")?.addEventListener("click", async () => {
+      showMoreMenu = false;
+      await callAppTool("app_toggle_pin", {
+        boardId: board.id,
+        conversationId: activeContext.conversationId,
+        conversationTitle: activeContext.conversationTitle,
+        workspace: activeContext.workspace,
+      });
+      showToast(board.pinned ? "已取消置顶" : "已置顶");
+    });
+
+    document.getElementById("refreshBtn")?.addEventListener("click", async () => {
+      showMoreMenu = false;
+      await syncNow(true);
+      showToast("已刷新");
+    });
+
+    document.getElementById("menuDeleteBtn")?.addEventListener("click", async () => {
+      showMoreMenu = false;
+      if (!window.confirm(`确定删除「${board.title}」吗？对应的 .md 文件也会被删除。`)) return;
+      await callAppTool("app_delete_board", {
+        boardId: board.id,
+        conversationId: activeContext.conversationId,
+        conversationTitle: activeContext.conversationTitle,
+        workspace: activeContext.workspace,
+      });
+      showToast("已删除");
+    });
   }
 }
 
+function renderSwitcherPopover() {
+  if (!showSwitcher || isEditing || isCreating) {
+    switcherPopoverEl.classList.remove("open");
+    switcherPopoverEl.innerHTML = "";
+    return;
+  }
+
+  const boards = getFilteredBoards();
+  const itemsHtml =
+    boards.length === 0
+      ? `<div style="padding:16px;text-align:center;color:var(--text-tertiary);font-size:12px">无匹配公告</div>`
+      : boards
+          .map((b) => {
+            const isActive = state.activeBoard?.id === b.id;
+            const isBound = boardMatchesCurrentConversation(b) || boardMatchesCurrentWorkspace(b);
+            const subParts: string[] = [];
+            if (b.conversations.length > 0) subParts.push(b.conversations.map(shortConvLabel).join(", "));
+            if (b.workspaces.length > 0) subParts.push(b.workspaces.map(shortWorkspaceName).join(", "));
+            if (subParts.length === 0) subParts.push(formatRelativeTime(b.updatedAt));
+            return `
+              <button class="switcher-item${isActive ? " active" : ""}" data-select-board="${escapeHtml(b.id)}">
+                <span class="bound-dot${isBound ? " active" : ""}"></span>
+                <div class="switcher-item-main">
+                  <div class="switcher-item-title">${b.pinned ? "📌 " : ""}${escapeHtml(b.title)}</div>
+                  <div class="switcher-item-sub">${escapeHtml(subParts.join(" · "))}</div>
+                </div>
+              </button>`;
+          })
+          .join("");
+
+  switcherPopoverEl.classList.add("open");
+  switcherPopoverEl.innerHTML = `
+    <div class="switcher-search-wrap">
+      <input id="switcherSearchInput" class="switcher-search" placeholder="搜索公告、对话或目录..." value="${escapeHtml(
+        searchQuery
+      )}" />
+    </div>
+    <div class="switcher-list">${itemsHtml}</div>
+    <div class="switcher-footer">
+      <span style="font-size:11px;color:var(--text-tertiary)">共 ${state.boards.length} 篇 · 本地实时同步</span>
+      <button id="switcherNewBtn" class="link-btn">＋ 新建公告</button>
+    </div>
+  `;
+
+  switcherPopoverEl.addEventListener("click", (e) => e.stopPropagation());
+
+  const input = document.getElementById("switcherSearchInput") as HTMLInputElement;
+  input?.focus();
+  input?.setSelectionRange(input.value.length, input.value.length);
+  input?.addEventListener("input", () => {
+    searchQuery = input.value;
+    renderSwitcherPopover();
+  });
+
+  switcherPopoverEl.querySelectorAll<HTMLButtonElement>("[data-select-board]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.selectBoard || "";
+      showSwitcher = false;
+      switcherPopoverEl.classList.remove("open");
+      if (id) void selectBoard(id);
+    });
+  });
+
+  document.getElementById("switcherNewBtn")?.addEventListener("click", () => {
+    showSwitcher = false;
+    switcherPopoverEl.classList.remove("open");
+    startCreate();
+  });
+}
+
+async function triggerBindCurrentConv(board: Board) {
+  if (activeContext.conversationId) {
+    await callAppTool("app_bind_context", {
+      boardId: board.id,
+      conversationId: activeContext.conversationId,
+      conversationTitle: activeContext.conversationTitle,
+      workspace: activeContext.workspace,
+    });
+    showToast(`已绑定当前对话到「${board.title}」`);
+    return;
+  }
+  if (canSendMessage) {
+    try {
+      const res = await app.sendMessage({
+        role: "user",
+        content: [{ type: "text", text: buildBindCurrentConvPrompt(board) }],
+      });
+      if (!res?.isError) {
+        showToast("正在绑定当前对话…");
+        return;
+      }
+    } catch {
+      // fallback
+    }
+  }
+  await copyText(buildBindCurrentConvPrompt(board), "已复制绑定指令，发给目标对话即可");
+}
+
 function renderContextBanner() {
-  const hasCtx = Boolean(activeContext.conversationId || activeContext.workspace);
   if (isEditing || isCreating || !state.activeBoard) {
-    contextBannerEl.classList.remove("visible", "bound");
+    contextBannerEl.classList.remove("visible");
     contextBannerEl.innerHTML = "";
     return;
   }
 
   const active = state.activeBoard;
+  const hasCtx = Boolean(activeContext.conversationId || activeContext.workspace);
+  const boundToConv = boardMatchesCurrentConversation(active);
+  const boundToWs = boardMatchesCurrentWorkspace(active);
 
-  // Opened directly from "+" menu without conversationId: show one-click locate / bind bar
+  // Already bound to current conversation -> ZERO extra banner! Green dot in topbar is enough.
+  if (boundToConv || (boundToWs && !activeContext.conversationId)) {
+    contextBannerEl.classList.remove("visible");
+    contextBannerEl.innerHTML = "";
+    return;
+  }
+
+  // Opened from "+" without conversationId
   if (!hasCtx) {
     if (!canSendMessage) {
-      contextBannerEl.classList.remove("visible", "bound");
+      contextBannerEl.classList.remove("visible");
       contextBannerEl.innerHTML = "";
       return;
     }
     contextBannerEl.className = "context-banner visible";
     contextBannerEl.innerHTML = `
-      <span>未自动识别当前对话（手动打开面板时宿主未传对话 ID）</span>
+      <span class="context-banner-text">未识别当前对话</span>
       <div class="context-banner-actions">
-        <button id="locateCurrentConvBtn" class="icon-btn primary">🔍 定位当前对话公告</button>
-        <button id="bindUnidentifiedConvBtn" class="icon-btn">🔗 绑定到此公告</button>
+        <button id="locateCurrentConvBtn" class="link-btn">定位本对话</button>
+        <button id="bindUnidentifiedConvBtn" class="link-btn">绑定此公告</button>
       </div>
     `;
     document.getElementById("locateCurrentConvBtn")?.addEventListener("click", async () => {
@@ -488,104 +682,44 @@ function renderContextBanner() {
           content: [{ type: "text", text: buildLocateCurrentConvPrompt() }],
         });
         if (!res?.isError) {
-          showToast("正在定位当前对话对应的公告…");
+          showToast("正在定位本对话公告…");
           return;
         }
       } catch {
-        // ignore
+        // fallback
       }
-      await copyText(buildLocateCurrentConvPrompt(), "已复制定位指令，发给当前对话即可");
+      await copyText(buildLocateCurrentConvPrompt(), "已复制定位指令");
     });
-    document.getElementById("bindUnidentifiedConvBtn")?.addEventListener("click", async () => {
-      try {
-        const res = await app.sendMessage({
-          role: "user",
-          content: [{ type: "text", text: buildBindCurrentConvPrompt(active) }],
-        });
-        if (!res?.isError) {
-          showToast(`正在把当前对话绑定到「${active.title}」…`);
-          return;
-        }
-      } catch {
-        // ignore
-      }
-      await copyText(buildBindCurrentConvPrompt(active), "已复制绑定指令，发给当前对话即可");
+    document.getElementById("bindUnidentifiedConvBtn")?.addEventListener("click", () => {
+      void triggerBindCurrentConv(active);
     });
     return;
   }
 
-  const boundToConv = boardMatchesCurrentConversation(active);
-  const boundToWs = boardMatchesCurrentWorkspace(active);
   const otherBoundBoard = activeContext.matchedBoardId
     ? state.boards.find((b) => b.id === activeContext.matchedBoardId && b.id !== active.id)
     : undefined;
 
-  const ctxName =
-    activeContext.conversationTitle ||
-    (activeContext.conversationId ? `对话 ${activeContext.conversationId.slice(0, 8)}…` : "") ||
-    (activeContext.workspace ? shortWorkspaceName(activeContext.workspace) : "");
-
-  if (boundToConv || (boundToWs && !activeContext.conversationId)) {
-    contextBannerEl.className = "context-banner visible bound";
-    contextBannerEl.innerHTML = `
-      <span>🔗 已绑定当前${boundToConv ? "对话" : "项目目录"}：<strong>${escapeHtml(ctxName)}</strong></span>
-      <div class="context-banner-actions">
-        ${
-          activeContext.workspace && !boundToWs
-            ? `<button id="bindWsOnlyBtn" class="icon-btn">顺便绑定当前目录</button>`
-            : ""
-        }
-      </div>
-    `;
-    document.getElementById("bindWsOnlyBtn")?.addEventListener("click", async () => {
-      await callAppTool("app_bind_context", {
-        boardId: active.id,
-        workspace: activeContext.workspace,
-        conversationId: activeContext.conversationId,
-        conversationTitle: activeContext.conversationTitle,
-      });
-      showToast("已绑定当前项目目录");
-    });
-    return;
-  }
-
   contextBannerEl.className = "context-banner visible";
   contextBannerEl.innerHTML = `
-    <span>${
-      otherBoundBoard
-        ? `当前对话已绑定到「<strong>${escapeHtml(otherBoundBoard.title)}</strong>」`
-        : `当前对话（${escapeHtml(ctxName)}）尚未绑定到此公告`
+    <span class="context-banner-text">${
+      otherBoundBoard ? `本对话已绑定「${escapeHtml(otherBoundBoard.title)}」` : "当前对话尚未绑定此公告"
     }</span>
     <div class="context-banner-actions">
-      ${
-        otherBoundBoard
-          ? `<button id="jumpBoundBoardBtn" class="icon-btn">回到本对话公告</button>`
-          : ""
-      }
-      <button id="bindCurrentBtn" class="icon-btn primary">绑定到此公告</button>
-      <button id="createBoundBtn" class="icon-btn">新建专属公告</button>
+      ${otherBoundBoard ? `<button id="jumpBoundBoardBtn" class="link-btn">切回本对话</button>` : ""}
+      <button id="bindCurrentBtn" class="link-btn">绑定到此公告</button>
     </div>
   `;
 
   document.getElementById("jumpBoundBoardBtn")?.addEventListener("click", () => {
     if (otherBoundBoard) void selectBoard(otherBoundBoard.id);
   });
-
-  document.getElementById("bindCurrentBtn")?.addEventListener("click", async () => {
-    await callAppTool("app_bind_context", {
-      boardId: active.id,
-      conversationId: activeContext.conversationId,
-      conversationTitle: activeContext.conversationTitle,
-      workspace: activeContext.workspace,
-    });
-    showToast(`已绑定到「${active.title}」`);
+  document.getElementById("bindCurrentBtn")?.addEventListener("click", () => {
+    void triggerBindCurrentConv(active);
   });
-
-  document.getElementById("createBoundBtn")?.addEventListener("click", startCreate);
 }
 
 function renderHeaderAndBody() {
-  dataDirTextEl.textContent = state.dataDir ? `共享目录: ${state.dataDir}` : "";
   renderContextBanner();
 
   if (isCreating || (isEditing && state.activeBoard)) {
@@ -601,281 +735,89 @@ function renderHeaderAndBody() {
     boardHeaderEl.innerHTML = "";
     boardBodyEl.innerHTML = `
       <div class="empty-state">
-        <p>还没有项目公告</p>
-        <button id="emptyCreateBtn" class="icon-btn primary">+ 创建第一个项目公告</button>
+        <p style="margin-bottom:14px">还没有项目公告</p>
+        <button id="emptyCreateBtn" class="icon-btn primary">＋ 创建第一篇公告</button>
       </div>`;
     document.getElementById("emptyCreateBtn")?.addEventListener("click", startCreate);
     return;
   }
 
-  const tagsHtml = board.tags
-    .map(
-      (t) =>
-        `<span class="tag-pill${activeTagFilter === t ? " active-filter" : ""}" data-tag="${escapeHtml(t)}">#${escapeHtml(t)}</span>`
-    )
-    .join("");
+  const wsLabel = board.workspaces.length > 0 ? shortWorkspaceName(board.workspaces[0]) : "";
+  const suggestionCount = (state.cloudSuggestions || []).length;
 
   const convChips = board.conversations
     .map((c) => {
       const isCurrent = Boolean(activeContext.conversationId && c.id === activeContext.conversationId);
       const copyTarget = c.title?.trim() || c.id;
-      return `<span class="binding-chip${isCurrent ? " current" : ""}" title="点击复制对话名/ID: ${escapeHtml(
-        c.title ? `${c.title} (${c.id})` : c.id
-      )}">
-        <span class="binding-chip-text" data-copy-conv="${escapeHtml(copyTarget)}" style="cursor:pointer">💬 ${escapeHtml(
+      return `<span class="chip${isCurrent ? " current" : ""}" title="${escapeHtml(c.id)}">
+        <span class="chip-text" data-copy-conv="${escapeHtml(copyTarget)}" style="cursor:pointer">${escapeHtml(
         shortConvLabel(c)
-      )}${isCurrent ? " (当前)" : ""}</span>
-        <button class="binding-remove" data-unbind-conv="${escapeHtml(c.id)}" title="解除对话绑定">×</button>
+      )}${isCurrent ? " · 当前" : ""}</span>
+        <button class="chip-btn" data-unbind-conv="${escapeHtml(c.id)}" title="解绑">×</button>
       </span>`;
     })
     .join("");
 
   const wsChips = board.workspaces
-    .map((ws) => {
-      const isCurrent = Boolean(
-        activeContext.workspace &&
-          (activeContext.workspace.replace(/\/+$/, "") === ws ||
-            activeContext.workspace.replace(/\/+$/, "").startsWith(ws + "/"))
-      );
-      return `<span class="binding-chip${isCurrent ? " current" : ""}" title="项目目录: ${escapeHtml(ws)}">
-        <span class="binding-chip-text">📁 ${escapeHtml(shortWorkspaceName(ws))}</span>
-        <button class="binding-remove" data-unbind-ws="${escapeHtml(ws)}" title="解除目录绑定">×</button>
-      </span>`;
-    })
+    .map(
+      (ws) => `<span class="chip" title="${escapeHtml(ws)}">
+        <span class="chip-text">${escapeHtml(shortWorkspaceName(ws))}</span>
+        <button class="chip-btn" data-unbind-ws="${escapeHtml(ws)}" title="解绑">×</button>
+      </span>`
+    )
     .join("");
 
-  const projChips = (board.projects || [])
-    .map((p) => {
-      const tip = [p.localPath, p.gitUrl, p.notes].filter(Boolean).join(" | ");
-      return `<span class="binding-chip" title="${escapeHtml(tip || p.name)}">
-        <span class="binding-chip-text">🧩 ${escapeHtml(p.name)}</span>
-        <button class="binding-remove" data-unlink-proj="${escapeHtml(p.localPath || p.gitUrl || p.name)}" title="解除项目关联">×</button>
-      </span>`;
-    })
+  const tagChips = board.tags
+    .map((t) => `<span class="chip">#${escapeHtml(t)}</span>`)
     .join("");
-
-  const isAlreadyBoundToCurrent = boardMatchesCurrentConversation(board);
-  const bindBtnHtml =
-    !isAlreadyBoundToCurrent && (activeContext.conversationId || canSendMessage)
-      ? `<button id="quickBindConvBtn" class="tag-pill" title="把当前对话绑定到此公告，方便一眼识别对应关系">🔗 绑定当前对话</button>`
-      : "";
-
-  const convSummaryHtml =
-    convChips || bindBtnHtml
-      ? `<span class="bindings-label">关联对话:</span>${convChips}${bindBtnHtml}`
-      : `<span class="bindings-label">关联对话: 暂无</span>`;
-
-  const bindingsRow = `<div class="bindings-row">${convSummaryHtml}${wsChips}${projChips}</div>`;
-
-  const cloudDocPill = board.cloudDoc?.docUrl
-    ? `<button id="openCloudDocBtn" class="tag-pill active-filter" title="打开绑定的云文档: ${escapeHtml(
-        board.cloudDoc.docUrl
-      )}">☁️ 打开云文档</button>`
-    : "";
-
-  const suggestionCount = (state.cloudSuggestions || []).length;
-  const cloudBtnLabel = suggestionCount > 0 ? `☁️ 沉淀云文档 (${suggestionCount})` : "☁️ 沉淀云文档";
 
   boardHeaderEl.innerHTML = `
-    <div class="board-title-group">
-      <h1 class="board-title">${board.pinned ? "📌 " : ""}${escapeHtml(board.title)}</h1>
-      <div class="board-meta">
-        <span>最近修改: ${escapeHtml(formatRelativeTime(board.updatedAt))}</span>
-        <button id="copyPathInlineBtn" class="tag-pill" title="点击复制本地 .md 路径: ${escapeHtml(board.filePath)}">📄 ${escapeHtml(board.id)}.md</button>
-        ${cloudDocPill}
-        ${tagsHtml}
-        <button id="addTagBtn" class="tag-pill" title="添加标签">+ 标签</button>
-        ${activeTagFilter ? `<button id="clearTagBtn" class="tag-pill">清除筛选 ✕</button>` : ""}
+    <div class="meta-strip">
+      <div class="meta-strip-left">
+        <span>${escapeHtml(formatRelativeTime(board.updatedAt))}</span>
+        ${wsLabel ? `<span class="meta-dot">·</span><span>${escapeHtml(wsLabel)}</span>` : ""}
+        <span class="meta-dot">·</span>
+        <button id="copyPathInlineBtn" class="meta-link" title="点击复制本地路径: ${escapeHtml(board.filePath)}">${escapeHtml(
+    board.id
+  )}.md</button>
+        ${
+          board.cloudDoc?.docUrl
+            ? `<span class="meta-dot">·</span><button id="openCloudDocBtn" class="meta-link cloud" title="${escapeHtml(
+                board.cloudDoc.docUrl
+              )}">云文档 ↗</button>`
+            : ""
+        }
       </div>
-      ${bindingsRow}
+      <button id="toggleDetailsBtn" class="meta-link" style="flex-shrink:0">${showDetails ? "收起 ▴" : "详情 ▾"}</button>
     </div>
-    <div class="header-actions">
-      <button id="syncProgressBtn" class="icon-btn accent-outline" title="一键总结当前对话、同步进度到 .md 并输出交接路径">📝 总结同步</button>
-      <button id="cloudSyncBtn" class="icon-btn" title="自主选择本会话专题或整篇公告沉淀到云文档（飞书 / 自定义 CLI）">${cloudBtnLabel}</button>
-      <button id="copyHandoffBtn" class="icon-btn" title="复制交接指令与 .md 路径，直接发给新会话或 Codex">复制交接</button>
-      <button id="editBtn" class="icon-btn primary" title="进入无边框自由直写模式（自动保存，也可双击正文进入）">✍️ 直写</button>
-      <div class="more-menu-wrap">
-        <button id="moreMenuBtn" class="icon-btn" title="更多操作">···</button>
-        <div id="moreMenu" class="more-menu${showMoreMenu ? " open" : ""}">
-          <button id="openInEditorBtn" class="more-menu-item">📄 在编辑器中打开 (.md)</button>
-          ${canSendMessage ? `<button id="startNewConvBtn" class="more-menu-item">🚀 基于此公告开新对话</button>` : ""}
-          ${canUpdateContext ? `<button id="attachCtxBtn" class="more-menu-item">📎 带入下一条对话上下文</button>` : ""}
-          <div class="more-menu-divider"></div>
-          <button id="pinBtn" class="more-menu-item">📌 ${board.pinned ? "取消置顶" : "置顶此公告"}</button>
-          <button id="refreshBtn" class="more-menu-item">🔄 立即刷新</button>
-          <div class="more-menu-divider"></div>
-          <button id="menuDeleteBtn" class="more-menu-item danger">🗑️ 删除此公告</button>
-        </div>
+
+    <div id="detailsPanel" class="details-panel${showDetails ? " open" : ""}">
+      <div class="details-row">
+        <span class="details-label">对话</span>
+        ${convChips || `<span style="color:var(--text-tertiary)">未绑定</span>`}
       </div>
+      <div class="details-row">
+        <span class="details-label">目录</span>
+        ${wsChips || `<span style="color:var(--text-tertiary)">未绑定</span>`}
+      </div>
+      <div class="details-row">
+        <span class="details-label">标签</span>
+        ${tagChips}
+        <button id="addTagBtn" class="link-btn" style="font-size:11px">+ 添加</button>
+      </div>
+    </div>
+
+    <div class="action-bar">
+      <button id="syncProgressBtn" class="action-btn primary-soft" title="总结当前对话并同步进度到 .md">总结同步</button>
+      <button id="cloudSyncBtn" class="action-btn" title="自主选择专题或整篇公告沉淀到云文档">
+        <span>沉淀云文档</span>${suggestionCount > 0 ? `<span class="badge-count">${suggestionCount}</span>` : ""}
+      </button>
+      <button id="copyHandoffBtn" class="action-btn" title="复制带 .md 路径的交接提示词，直接发给新会话或 Codex">复制交接</button>
     </div>
   `;
 
-  boardHeaderEl.querySelectorAll(".tag-pill[data-tag]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const tag = (el as HTMLElement).dataset.tag || "";
-      activeTagFilter = activeTagFilter === tag ? "" : tag;
-      renderAll();
-    });
-  });
-
-  boardHeaderEl.querySelectorAll<HTMLElement>("[data-copy-conv]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const val = el.dataset.copyConv || "";
-      if (val) void copyText(val, "已复制对话名称，可在左侧搜索定位");
-    });
-  });
-
-  document.getElementById("moreMenuBtn")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    showMoreMenu = !showMoreMenu;
-    document.getElementById("moreMenu")?.classList.toggle("open", showMoreMenu);
-  });
-
-  document.getElementById("openInEditorBtn")?.addEventListener("click", () => {
-    showMoreMenu = false;
-    document.getElementById("moreMenu")?.classList.remove("open");
-    void openFileInNativeEditor(board.filePath);
-  });
-
-  document.getElementById("addTagBtn")?.addEventListener("click", async () => {
-    const raw = window.prompt("输入新标签（多个用逗号分隔）：");
-    if (!raw || !raw.trim()) return;
-    const added = raw
-      .split(/[,，]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (added.length === 0) return;
-    const nextTags = Array.from(new Set([...board.tags, ...added]));
-    await callAppTool("app_save_board", {
-      id: board.id,
-      title: board.title,
-      tags: nextTags,
-      pinned: board.pinned,
-      workspaces: board.workspaces,
-      content: board.content,
-      conversationId: activeContext.conversationId,
-      conversationTitle: activeContext.conversationTitle,
-      workspace: activeContext.workspace,
-    });
-    showToast("已添加标签");
-  });
-
-  document.getElementById("menuDeleteBtn")?.addEventListener("click", async () => {
-    showMoreMenu = false;
-    if (!window.confirm(`确定删除项目公告「${board.title}」吗？对应的 Markdown 文件也会被删除。`)) {
-      return;
-    }
-    await callAppTool("app_delete_board", {
-      boardId: board.id,
-      conversationId: activeContext.conversationId,
-      conversationTitle: activeContext.conversationTitle,
-      workspace: activeContext.workspace,
-    });
-    showToast("已删除");
-  });
-
-  document.getElementById("startNewConvBtn")?.addEventListener("click", async () => {
-    showMoreMenu = false;
-    const handoffPrompt = buildHandoffPrompt(board);
-    try {
-      const res = (await app.sendMessage({
-        role: "user",
-        content: [{ type: "text", text: handoffPrompt }],
-        _meta: { "com.google.antigravity/message": { target: "new" } },
-      } as Parameters<typeof app.sendMessage>[0])) as {
-        isError?: boolean;
-        _meta?: Record<string, { conversationId?: string }>;
-      };
-
-      if (!res?.isError) {
-        const newConvId = res?._meta?.["com.google.antigravity/message"]?.conversationId;
-        if (newConvId) {
-          await callAppTool("app_bind_context", {
-            boardId: board.id,
-            conversationId: newConvId,
-            conversationTitle: `${board.title} · 新对话`,
-            workspace: activeContext.workspace,
-          });
-          showToast("已基于此公告拉起新对话并自动绑定");
-        } else {
-          showToast("已基于此公告拉起新对话");
-        }
-        return;
-      }
-    } catch {
-      // Fall through to clipboard handoff
-    }
-    await copyText(handoffPrompt, "已复制交接指令，请粘贴到新对话继续");
-  });
-
-  boardHeaderEl.querySelectorAll<HTMLButtonElement>("[data-unbind-conv]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const cid = btn.dataset.unbindConv || "";
-      await callAppTool("app_unbind_binding", {
-        boardId: board.id,
-        targetConversationId: cid,
-        conversationId: activeContext.conversationId,
-        conversationTitle: activeContext.conversationTitle,
-        workspace: activeContext.workspace,
-      });
-      showToast("已解除对话绑定");
-    });
-  });
-
-  boardHeaderEl.querySelectorAll<HTMLButtonElement>("[data-unbind-ws]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const ws = btn.dataset.unbindWs || "";
-      await callAppTool("app_unbind_binding", {
-        boardId: board.id,
-        targetWorkspace: ws,
-        conversationId: activeContext.conversationId,
-        conversationTitle: activeContext.conversationTitle,
-        workspace: activeContext.workspace,
-      });
-      showToast("已解除目录绑定");
-    });
-  });
-
-  boardHeaderEl.querySelectorAll<HTMLButtonElement>("[data-unlink-proj]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const identifier = btn.dataset.unlinkProj || "";
-      await callAppTool("app_unlink_project", {
-        boardId: board.id,
-        identifier,
-        conversationId: activeContext.conversationId,
-        conversationTitle: activeContext.conversationTitle,
-        workspace: activeContext.workspace,
-      });
-      showToast("已解除项目关联");
-    });
-  });
-
-  document.getElementById("quickBindConvBtn")?.addEventListener("click", async () => {
-    if (activeContext.conversationId) {
-      await callAppTool("app_bind_context", {
-        boardId: board.id,
-        conversationId: activeContext.conversationId,
-        conversationTitle: activeContext.conversationTitle,
-        workspace: activeContext.workspace,
-      });
-      showToast(`已绑定当前对话到「${board.title}」`);
-      return;
-    }
-    if (canSendMessage) {
-      try {
-        const res = await app.sendMessage({
-          role: "user",
-          content: [{ type: "text", text: buildBindCurrentConvPrompt(board) }],
-        });
-        if (!res?.isError) {
-          showToast("已请求当前对话绑定此公告");
-          return;
-        }
-      } catch {
-        // Fall through to copy prompt
-      }
-    }
-    await copyText(buildBindCurrentConvPrompt(board), "已复制绑定指令，发给目标对话即可绑定");
+  document.getElementById("copyPathInlineBtn")?.addEventListener("click", () => {
+    void copyText(board.filePath, "已复制本地 .md 路径");
   });
 
   document.getElementById("openCloudDocBtn")?.addEventListener("click", () => {
@@ -888,10 +830,64 @@ function renderHeaderAndBody() {
     }
   });
 
-  document.getElementById("cloudSyncBtn")?.addEventListener("click", () => {
-    showCloudSync = !showCloudSync;
-    if (showCloudSync) showQuickSync = false;
-    renderQuickSyncDrawer(board);
+  document.getElementById("toggleDetailsBtn")?.addEventListener("click", () => {
+    showDetails = !showDetails;
+    renderHeaderAndBody();
+  });
+
+  document.getElementById("addTagBtn")?.addEventListener("click", async () => {
+    const raw = window.prompt("输入新标签（多个用逗号分隔）：");
+    if (!raw || !raw.trim()) return;
+    const added = raw
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (added.length === 0) return;
+    await callAppTool("app_save_board", {
+      id: board.id,
+      title: board.title,
+      tags: Array.from(new Set([...board.tags, ...added])),
+      pinned: board.pinned,
+      workspaces: board.workspaces,
+      content: board.content,
+      conversationId: activeContext.conversationId,
+      conversationTitle: activeContext.conversationTitle,
+      workspace: activeContext.workspace,
+    });
+    showToast("已添加标签");
+  });
+
+  boardHeaderEl.querySelectorAll<HTMLElement>("[data-copy-conv]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const val = el.dataset.copyConv || "";
+      if (val) void copyText(val, "已复制对话名");
+    });
+  });
+
+  boardHeaderEl.querySelectorAll<HTMLButtonElement>("[data-unbind-conv]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await callAppTool("app_unbind_binding", {
+        boardId: board.id,
+        targetConversationId: btn.dataset.unbindConv || "",
+        conversationId: activeContext.conversationId,
+        conversationTitle: activeContext.conversationTitle,
+        workspace: activeContext.workspace,
+      });
+      showToast("已解绑对话");
+    });
+  });
+
+  boardHeaderEl.querySelectorAll<HTMLButtonElement>("[data-unbind-ws]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await callAppTool("app_unbind_binding", {
+        boardId: board.id,
+        targetWorkspace: btn.dataset.unbindWs || "",
+        conversationId: activeContext.conversationId,
+        conversationTitle: activeContext.conversationTitle,
+        workspace: activeContext.workspace,
+      });
+      showToast("已解绑目录");
+    });
   });
 
   document.getElementById("syncProgressBtn")?.addEventListener("click", async () => {
@@ -904,103 +900,41 @@ function renderHeaderAndBody() {
           content: [{ type: "text", text: triggerPrompt }],
         });
         if (!res?.isError) {
-          showToast("已触发当前 AI 提炼并同步进度");
+          showToast("已触发当前 AI 总结并同步进度");
           return;
         }
       } catch {
-        // Fall through to inline quick-sync drawer
+        // fallback drawer
       }
     }
     showQuickSync = !showQuickSync;
     renderQuickSyncDrawer(board);
   });
 
-  document.getElementById("copyPathInlineBtn")?.addEventListener("click", () => {
-    void copyText(board.filePath, "已复制本地 .md 路径");
-  });
-
-  document.getElementById("copyPathBtn")?.addEventListener("click", () => {
-    void copyText(board.filePath, "已复制本地 .md 路径");
+  document.getElementById("cloudSyncBtn")?.addEventListener("click", () => {
+    showCloudSync = !showCloudSync;
+    if (showCloudSync) showQuickSync = false;
+    renderQuickSyncDrawer(board);
   });
 
   document.getElementById("copyHandoffBtn")?.addEventListener("click", () => {
     void copyText(buildHandoffPrompt(board), "已复制交接指令，可直接发给新会话");
   });
 
-  document.getElementById("clearTagBtn")?.addEventListener("click", () => {
-    activeTagFilter = "";
-    renderAll();
-  });
-
-  document.getElementById("editBtn")?.addEventListener("click", () => {
-    isEditing = true;
-    isCreating = false;
-    dirty = false;
-    renderHeaderAndBody();
-  });
-
-  document.getElementById("pinBtn")?.addEventListener("click", async () => {
-    await callAppTool("app_toggle_pin", {
-      boardId: board.id,
-      conversationId: activeContext.conversationId,
-      conversationTitle: activeContext.conversationTitle,
-      workspace: activeContext.workspace,
-    });
-    showToast(board.pinned ? "已取消置顶" : "已置顶该项目");
-  });
-
-  document.getElementById("refreshBtn")?.addEventListener("click", async () => {
-    await syncNow(true);
-    showToast("已同步最新内容");
-  });
-
-  document.getElementById("summarizeConvBtn")?.addEventListener("click", async () => {
-    const prompt = buildSummarizeConvPrompt(board);
-    if (canSendMessage) {
-      try {
-        const res = await app.sendMessage({
-          role: "user",
-          content: [{ type: "text", text: prompt }],
-        });
-        if (!res?.isError) {
-          showToast("已触发当前对话一键总结");
-          return;
-        }
-      } catch {
-        // fallback copy
-      }
-    }
-    await copyText(prompt, "已复制总结对话指令，粘贴发送即可");
-  });
-
-  document.getElementById("attachCtxBtn")?.addEventListener("click", async () => {
-    try {
-      await app.updateModelContext({
-        content: [
-          {
-            type: "text",
-            text: `【项目公告：${board.title}】\n${board.content}`,
-          },
-        ],
-      });
-      showToast("已附到下一条消息上下文");
-    } catch {
-      showToast("当前界面不支持附带上下文");
-    }
-  });
-
   renderQuickSyncDrawer(board);
 
-  boardBodyEl.innerHTML = `<div class="md-view" title="双击空白处直接进入无边框写作">${renderMarkdown(board.content)}</div>`;
+  boardBodyEl.innerHTML = `<div class="md-view">${renderMarkdown(board.content)}</div>`;
 
-  boardBodyEl.querySelector(".md-view")?.addEventListener("dblclick", (e) => {
+  boardBodyEl.querySelector(".md-view")?.addEventListener("click", (e) => {
     const target = e.target as HTMLElement | null;
     if (target?.closest("a, button")) return;
+    if (window.getSelection()?.toString()) return;
     isEditing = true;
     isCreating = false;
     dirty = false;
+    showSwitcher = false;
     showMoreMenu = false;
-    renderHeaderAndBody();
+    renderAll();
   });
 
   boardBodyEl.querySelectorAll<HTMLAnchorElement>(".md-link").forEach((a) => {
@@ -1042,10 +976,6 @@ function renderQuickSyncDrawer(board: Board | null) {
           )}</option>`
       )
       .join("");
-    const syncedAtHint = board.cloudDoc?.lastSyncedAt
-      ? `主公告上次同步：${escapeHtml(formatRelativeTime(board.cloudDoc.lastSyncedAt))}`
-      : "勾选想沉淀的主题，专题文档会自动归档到参考文档";
-
     const kindIcon = (k: CloudSuggestion["kind"]) =>
       k === "deploy" ? "🚀" : k === "feature" ? "🛠️" : k === "troubleshoot" ? "🧪" : "📝";
 
@@ -1067,36 +997,34 @@ function renderQuickSyncDrawer(board: Board | null) {
 
     quickSyncDrawerEl.classList.add("visible");
     quickSyncDrawerEl.innerHTML = `
-      <div class="quick-sync-header">
-        <span>☁️ 选择要沉淀到云文档的内容</span>
-        <span style="font-size:11.5px;font-weight:400;color:var(--text-tertiary)">${syncedAtHint}</span>
+      <div class="drawer-header">
+        <span>选择要沉淀到云文档的内容</span>
+        <button id="csCancelBtn" class="link-btn" style="color:var(--text-tertiary)">关闭</button>
       </div>
-      <div class="quick-sync-grid">
+      <div class="drawer-grid">
         <div class="topic-list">
           ${suggestionItemsHtml}
           <label class="topic-option">
             <input type="checkbox" id="csFullBoardCheck" ${suggestions.length === 0 ? "checked" : ""} />
             <div class="topic-option-body">
               <div class="topic-option-top">
-                <span class="topic-title">📌 完整项目公告与当前进度</span>
-                <span class="topic-style-badge">直接同步当前 .md</span>
+                <span class="topic-title">完整项目公告与当前进度</span>
+                <span class="topic-style-badge">直接同步 .md</span>
               </div>
-              <div class="topic-evidence">将「${escapeHtml(board.title)}」整篇同步到主云文档</div>
             </div>
           </label>
         </div>
-        <input id="csCustomTopic" class="text-input" placeholder="✏️ 或输入自定义专题（例如：把刚才排查接口超时的过程总结成复盘文档）" />
+        <input id="csCustomTopic" class="text-input" placeholder="或输入自定义专题（如：排查 XX 报错复盘）" />
         <select id="csProvider" class="text-input">${optionsHtml}</select>
-        <input id="csDocUrl" class="text-input" placeholder="可选：已有云文档 URL / Token（留空则自动新建）" value="${escapeHtml(
+        <input id="csDocUrl" class="text-input" placeholder="可选：已有云文档链接/Token（留空自动新建）" value="${escapeHtml(
           suggestions.length === 0 ? board.cloudDoc?.docUrl || "" : ""
         )}" />
       </div>
-      <div class="quick-sync-actions">
-        <button id="csInitCfgBtn" class="icon-btn" title="生成 .sync-providers.json 模板，接入任意自定义文档 CLI">配置自定义 CLI</button>
-        <button id="csBindOnlyBtn" class="icon-btn" title="仅保存主云文档链接作为快捷入口，不执行 CLI">仅绑定主链接</button>
-        <button id="csCancelBtn" class="icon-btn">关闭</button>
+      <div class="drawer-actions">
+        <button id="csInitCfgBtn" class="link-btn" style="margin-right:auto;color:var(--text-secondary)">自定义 CLI 配置</button>
+        <button id="csBindOnlyBtn" class="icon-btn">仅绑定链接</button>
         <button id="csRunBtn" class="icon-btn primary"${cloudSyncing ? " disabled" : ""}>${
-          cloudSyncing ? "同步中…" : "☁️ 生成并同步云文档"
+          cloudSyncing ? "同步中…" : "生成并同步"
         }</button>
       </div>
     `;
@@ -1117,34 +1045,24 @@ function renderQuickSyncDrawer(board: Board | null) {
         (res.structuredContent as { providersConfigPath?: string } | undefined)?.providersConfigPath ||
         state.providersConfigPath ||
         "~/.project-boards/.sync-providers.json";
-      await copyText(cfgPath, `已生成并复制配置文件路径：${cfgPath}`);
+      await copyText(cfgPath, `已生成并复制路径：${cfgPath}`);
     });
 
     document.getElementById("csBindOnlyBtn")?.addEventListener("click", async () => {
       const provider = (document.getElementById("csProvider") as HTMLSelectElement).value;
       const docUrl = (document.getElementById("csDocUrl") as HTMLInputElement).value.trim();
-      if (!docUrl) {
-        await callAppTool("app_bind_cloud_doc", {
-          boardId: board.id,
-          clear: true,
-          conversationId: activeContext.conversationId,
-          conversationTitle: activeContext.conversationTitle,
-          workspace: activeContext.workspace,
-        });
-        showToast("已清除主云文档绑定");
-        return;
-      }
       await callAppTool("app_bind_cloud_doc", {
         boardId: board.id,
         provider,
-        docUrl,
+        docUrl: docUrl || undefined,
+        clear: !docUrl,
         conversationId: activeContext.conversationId,
         conversationTitle: activeContext.conversationTitle,
         workspace: activeContext.workspace,
       });
       showCloudSync = false;
       renderQuickSyncDrawer(board);
-      showToast("已绑定主云文档链接");
+      showToast(docUrl ? "已绑定云文档链接" : "已清除云文档绑定");
     });
 
     document.getElementById("csRunBtn")?.addEventListener("click", async () => {
@@ -1156,22 +1074,16 @@ function renderQuickSyncDrawer(board: Board | null) {
 
       const selectedTopics: Array<{ title: string; docStyle?: string; evidence?: string }> = [];
       quickSyncDrawerEl.querySelectorAll<HTMLInputElement>(".cs-topic-check:checked").forEach((cb) => {
-        const idx = Number(cb.dataset.topicIdx);
-        const item = suggestions[idx];
-        if (item) {
-          selectedTopics.push({ title: item.title, docStyle: item.docStyle, evidence: item.evidence });
-        }
+        const item = suggestions[Number(cb.dataset.topicIdx)];
+        if (item) selectedTopics.push({ title: item.title, docStyle: item.docStyle, evidence: item.evidence });
       });
-      if (customTopic) {
-        selectedTopics.push({ title: customTopic, docStyle: "专题总结" });
-      }
+      if (customTopic) selectedTopics.push({ title: customTopic, docStyle: "专题总结" });
 
       if (selectedTopics.length === 0 && !fullBoardChecked) {
-        showToast("请至少勾选一个主题或输入自定义专题");
+        showToast("请至少选择一个主题");
         return;
       }
 
-      // If any specific topic(s) or custom topic selected: delegate to current conversation AI to distill ONLY those topics!
       if (selectedTopics.length > 0) {
         const prompt = buildTopicCloudSyncPrompt(board, selectedTopics, provider, docUrlOrId || undefined);
         if (canSendMessage) {
@@ -1183,18 +1095,17 @@ function renderQuickSyncDrawer(board: Board | null) {
             if (!res?.isError) {
               showCloudSync = false;
               renderQuickSyncDrawer(board);
-              showToast(`已触发 AI 提炼 ${selectedTopics.length} 个专题并同步云文档`);
+              showToast(`已触发 AI 提炼 ${selectedTopics.length} 个专题并同步`);
               return;
             }
           } catch {
-            // fallback copy
+            // fallback
           }
         }
-        await copyText(prompt, "已复制专题云文档生成指令，发给当前对话即可");
+        await copyText(prompt, "已复制专题生成指令，发给当前对话即可");
         return;
       }
 
-      // Full board direct CLI sync
       cloudSyncing = true;
       renderQuickSyncDrawer(board);
       try {
@@ -1207,13 +1118,13 @@ function renderQuickSyncDrawer(board: Board | null) {
           workspace: activeContext.workspace,
         });
         const syncRes = (
-          res.structuredContent as { cloudSyncResult?: { ok: boolean; message: string; docUrl?: string } } | undefined
+          res.structuredContent as { cloudSyncResult?: { ok: boolean; message: string } } | undefined
         )?.cloudSyncResult;
         if (syncRes?.ok) {
           showCloudSync = false;
           showToast("已同步完整公告到云文档");
         } else {
-          showToast(syncRes?.message || "云同步失败，请检查 CLI 登录状态");
+          showToast(syncRes?.message || "云同步失败，请检查 CLI 状态");
         }
       } catch {
         showToast("云同步请求失败");
@@ -1225,72 +1136,66 @@ function renderQuickSyncDrawer(board: Board | null) {
     return;
   }
 
+  // Fallback quick-sync drawer (for global sidebar without active conversation)
   quickSyncDrawerEl.classList.add("visible");
   quickSyncDrawerEl.innerHTML = `
-    <div class="quick-sync-header">
-      <span>⚡ 快速同步当前进度到「${escapeHtml(board.title)}」</span>
-      <button id="copyAiTriggerBtn" class="icon-btn" title="复制给 AI 自动总结并同步的提示词">复制 AI 总结指令</button>
+    <div class="drawer-header">
+      <span>快速更新当前进度</span>
+      <button id="qsCancelBtn" class="link-btn" style="color:var(--text-tertiary)">关闭</button>
     </div>
-    <div class="quick-sync-grid">
+    <div class="drawer-grid">
       <input id="qsGoal" class="text-input" placeholder="当前目标（一句话）" />
-      <input id="qsCompleted" class="text-input" placeholder="已完成事项（多项用分号 ; 分隔）" />
-      <input id="qsNext" class="text-input" placeholder="下一步计划（多项用分号 ; 分隔）" />
-      <input id="qsNote" class="text-input" placeholder="可选：补充到置顶「项目公告」的信息（如：需求文档: https://...）" />
+      <input id="qsCompleted" class="text-input" placeholder="已完成（多项用 ; 分隔）" />
+      <input id="qsNext" class="text-input" placeholder="下一步（多项用 ; 分隔）" />
     </div>
-    <div class="quick-sync-actions">
-      <button id="qsCancelBtn" class="icon-btn">关闭</button>
-      <button id="qsSaveBtn" class="icon-btn primary">保存并复制交接指令</button>
+    <div class="drawer-actions">
+      <button id="copyAiTriggerBtn" class="icon-btn">复制 AI 总结指令</button>
+      <button id="qsSaveBtn" class="icon-btn primary">保存并复制交接</button>
     </div>
   `;
 
   document.getElementById("copyAiTriggerBtn")?.addEventListener("click", () => {
-    void copyText(buildAiSyncTriggerPrompt(board), "已复制 AI 总结同步指令");
+    void copyText(buildAiSyncTriggerPrompt(board), "已复制 AI 总结指令");
   });
-
   document.getElementById("qsCancelBtn")?.addEventListener("click", () => {
     showQuickSync = false;
     renderQuickSyncDrawer(board);
   });
-
   document.getElementById("qsSaveBtn")?.addEventListener("click", async () => {
     const goal = (document.getElementById("qsGoal") as HTMLInputElement).value.trim();
     const completedRaw = (document.getElementById("qsCompleted") as HTMLInputElement).value.trim();
     const nextRaw = (document.getElementById("qsNext") as HTMLInputElement).value.trim();
-    const note = (document.getElementById("qsNote") as HTMLInputElement).value.trim();
-
-    if (!goal && !completedRaw && !nextRaw && !note) {
-      showToast("请至少填写一项进度或公告补充");
+    if (!goal && !completedRaw && !nextRaw) {
+      showToast("请至少填写一项");
       return;
     }
-
-    const splitItems = (s: string) =>
-      s
-        .split(/[;；]/)
-        .map((x) => x.trim())
-        .filter(Boolean);
-
+    const splitItems = (s: string) => s.split(/[;；]/).map((x) => x.trim()).filter(Boolean);
     await callAppTool("app_sync_progress", {
       boardId: board.id,
       goal: goal || undefined,
       completed: completedRaw ? splitItems(completedRaw) : undefined,
       nextSteps: nextRaw ? splitItems(nextRaw) : undefined,
-      announcementNote: note || undefined,
       conversationId: activeContext.conversationId,
       conversationTitle: activeContext.conversationTitle,
       workspace: activeContext.workspace,
     });
     showQuickSync = false;
     renderQuickSyncDrawer(board);
-    await copyText(buildHandoffPrompt(board), "已同步进度并复制交接指令");
+    await copyText(buildHandoffPrompt(board), "已保存并复制交接指令");
   });
 }
 
 function renderEditor() {
   showQuickSync = false;
   showCloudSync = false;
+  showSwitcher = false;
   showMoreMenu = false;
+  switcherPopoverEl.classList.remove("open");
   quickSyncDrawerEl.classList.remove("visible");
   quickSyncDrawerEl.innerHTML = "";
+  boardHeaderEl.innerHTML = "";
+  boardHeaderEl.style.display = "none";
+
   const board = isCreating ? null : state.activeBoard;
   const initTitle =
     board?.title ||
@@ -1310,22 +1215,15 @@ git仓库:
 - **下一步**: 
 `;
 
-  boardHeaderEl.innerHTML = `
-    <div class="board-title-group">
-      <input id="editTitle" class="inline-title-input" placeholder="输入公告标题..." value="${escapeHtml(initTitle)}" />
-      <div class="board-meta">
-        <span id="autoSaveHint">${
-          isCreating ? "输入内容后自动创建并同步到 .md" : autoSaveStatus || "自由直写模式 · 停顿自动保存"
-        }</span>
-      </div>
-    </div>
-    <div class="header-actions">
+  topbarEl.innerHTML = `
+    <input id="editTitle" class="inline-title-input" placeholder="输入标题..." value="${escapeHtml(initTitle)}" />
+    <div class="topbar-actions">
       ${
         !isCreating && board
-          ? `<button id="openEditorInIdeBtn" class="icon-btn" title="用原生编辑器打开原始 .md 文件">📄 在编辑器中打开</button>`
+          ? `<button id="openEditorInIdeBtn" class="tool-icon-btn" title="在原生编辑器打开 .md">📄</button>`
           : ""
       }
-      <button id="doneEditBtn" class="icon-btn primary">👁️ 完成</button>
+      <button id="doneEditBtn" class="tool-icon-btn primary">完成</button>
     </div>
   `;
 
@@ -1335,7 +1233,7 @@ git仓库:
         initContent
       )}</textarea>
       <div class="open-editor-tip">
-        <span>支持直接粘贴飞书公告、链接与 Markdown · 停顿 0.8s 自动落盘</span>
+        <span id="autoSaveHint">${autoSaveStatus || "停顿 0.8s 自动保存"}</span>
         <span>⌘S / Esc 返回预览</span>
       </div>
     </div>
@@ -1383,18 +1281,16 @@ git仓库:
     isCreating = false;
     pendingExternalSnapshot = null;
     syncBannerEl.classList.remove("visible");
-    autoSaveStatus = `已自动保存 (${new Date().toLocaleTimeString("zh-CN", {
+    autoSaveStatus = `已自动保存 ${new Date().toLocaleTimeString("zh-CN", {
       hour: "2-digit",
       minute: "2-digit",
-      second: "2-digit",
-    })})`;
+    })}`;
     hintEl.textContent = autoSaveStatus;
 
     if (exitAfter) {
       isEditing = false;
+      boardHeaderEl.style.display = "";
       renderAll();
-    } else {
-      renderTabs();
     }
   };
 
@@ -1402,13 +1298,29 @@ git仓库:
     dirty = true;
     hintEl.textContent = "编辑中…";
     if (autoSaveTimer) window.clearTimeout(autoSaveTimer);
-    autoSaveTimer = window.setTimeout(() => {
-      void persist(false);
-    }, 800);
+    autoSaveTimer = window.setTimeout(() => void persist(false), 800);
   };
 
   titleInput.addEventListener("input", scheduleAutoSave);
   contentArea.addEventListener("input", scheduleAutoSave);
+
+  const handleBlurExit = () => {
+    window.setTimeout(() => {
+      const activeEl = document.activeElement;
+      if (activeEl === titleInput || activeEl === contentArea) return;
+      if (!isEditing && !isCreating) return;
+      if (dirty || isCreating) {
+        void persist(true);
+      } else {
+        isEditing = false;
+        isCreating = false;
+        boardHeaderEl.style.display = "";
+        renderAll();
+      }
+    }, 120);
+  };
+  titleInput.addEventListener("blur", handleBlurExit);
+  contentArea.addEventListener("blur", handleBlurExit);
 
   document.getElementById("doneEditBtn")?.addEventListener("click", () => {
     if (dirty || isCreating) {
@@ -1416,15 +1328,14 @@ git仓库:
     } else {
       isEditing = false;
       isCreating = false;
+      boardHeaderEl.style.display = "";
       renderAll();
     }
   });
 
   document.getElementById("openEditorInIdeBtn")?.addEventListener("click", async () => {
     if (dirty) await persist(false);
-    if (state.activeBoard?.filePath) {
-      await openFileInNativeEditor(state.activeBoard.filePath);
-    }
+    if (state.activeBoard?.filePath) await openFileInNativeEditor(state.activeBoard.filePath);
   });
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -1438,6 +1349,7 @@ git仓库:
       } else {
         isEditing = false;
         isCreating = false;
+        boardHeaderEl.style.display = "";
         renderAll();
       }
     }
@@ -1454,7 +1366,11 @@ git仓库:
 }
 
 function renderAll() {
-  renderTabs();
+  if (!isEditing && !isCreating) {
+    boardHeaderEl.style.display = "";
+  }
+  renderTopbar();
+  renderSwitcherPopover();
   renderHeaderAndBody();
 }
 
@@ -1472,21 +1388,15 @@ function mergeContext(nextCtx?: ActiveContext) {
 function applySnapshot(next: Snapshot) {
   mergeContext(next.context);
   state = next;
-  syncStatusTextEl.textContent = `已同步 (${new Date().toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  })})`;
   renderAll();
 }
 
 function startCreate() {
-  if (isEditing && dirty && !window.confirm("当前修改尚未保存，确定新建项目吗？")) {
-    return;
-  }
   isCreating = true;
   isEditing = true;
   dirty = false;
+  showSwitcher = false;
+  showMoreMenu = false;
   renderAll();
 }
 
@@ -1503,6 +1413,7 @@ async function selectBoard(boardId: string) {
   isEditing = false;
   isCreating = false;
   dirty = false;
+  showDetails = false;
   await callAppTool("app_get_board", {
     boardId,
     conversationId: activeContext.conversationId,
@@ -1551,19 +1462,16 @@ async function syncNow(force = false) {
   }
 }
 
-searchInputEl.addEventListener("input", () => {
-  searchQuery = searchInputEl.value;
-  renderTabs();
-});
-
 document.addEventListener("click", () => {
   if (showMoreMenu) {
     showMoreMenu = false;
     document.getElementById("moreMenu")?.classList.remove("open");
   }
+  if (showSwitcher) {
+    showSwitcher = false;
+    switcherPopoverEl.classList.remove("open");
+  }
 });
-
-newBoardBtnEl.addEventListener("click", startCreate);
 
 applyExternalBtnEl.addEventListener("click", () => {
   if (pendingExternalSnapshot) {

@@ -1045,6 +1045,14 @@ export class BoardStorage {
       };
     }
 
+    if (query.conversationId) {
+      return {
+        board: null,
+        matchedBoardId: wsMatch?.id ?? null,
+        matchedBy: "none",
+      };
+    }
+
     if (wsMatch) {
       return {
         board: this.readBoardFile(wsMatch.filePath),
@@ -1056,7 +1064,7 @@ export class BoardStorage {
     return {
       board: this.readBoardFile(all[0].filePath),
       matchedBoardId: null,
-      matchedBy: query.conversationId || query.workspace ? "none" : "default",
+      matchedBy: query.workspace ? "none" : "default",
     };
   }
 
