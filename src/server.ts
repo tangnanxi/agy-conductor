@@ -5,6 +5,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
+import {
+  ensureSampleProvidersConfig,
+  listCloudProviders,
+  makeCloudDocBinding,
+  providersConfigPath,
+  syncBoardToCloud,
+} from "./cloud-sync.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = "ui://project-board/app.html";
@@ -55,6 +62,8 @@ function buildSnapshot(opts: SnapshotOptions = {}) {
     revision: storage.getRevision(),
     boards,
     activeBoard: resolved.board,
+    cloudProviders: listCloudProviders(storage.dataDir),
+    providersConfigPath: providersConfigPath(storage.dataDir),
     context: {
       conversationId: effectiveConversationId || undefined,
       conversationTitle: opts.conversationTitle?.trim() || undefined,
@@ -71,14 +80,14 @@ const PANE_META = {
   ui: { resourceUri: APP_URI },
   "com.google.antigravity/ui": {
     entrypoints: [
-      { type: "aux_pane", title: "项目公告" },
-      { type: "global", title: "项目公告" },
+      { type: "aux_pane", title: "Pinboard" },
+      { type: "global", title: "Pinboard" },
     ],
   },
   "openai/ui": {
     entrypoints: [
-      { type: "thread", title: "项目公告" },
-      { type: "global", title: "项目公告" },
+      { type: "thread", title: "Pinboard" },
+      { type: "global", title: "Pinboard" },
     ],
   },
 };
@@ -102,7 +111,7 @@ server.registerResource(
   "project-board-app",
   APP_URI,
   {
-    title: "项目公告板",
+    title: "Pinboard",
     description: "类似飞书群公告的项目信息板（支持 Conversation/Workspace 绑定与 Antigravity/Codex 多端实时同步）",
     mimeType: "text/html;profile=mcp-app",
     _meta: {
@@ -554,6 +563,61 @@ server.registerTool(
 );
 
 server.registerTool(
+  "sync_to_cloud_doc",
+  {
+    title: "同步频道公告到云文档（飞书 / 自定义 CLI）",
+    description:
+      "将指定项目公告/频道的 Markdown 内容一键同步到云文档。默认自动探测本机 PATH 中的 lark-cli（飞书云文档 Docx），也支持 ~/.project-boards/.sync-providers.json 中配置的任意自定义文档 CLI。首次同步自动新建并绑定文档链接，后续同步直接更新同一篇文档。",
+    inputSchema: {
+      boardId: z.string().optional().describe("目标频道 ID 或标题关键词（不传时按当前对话/目录自动匹配）"),
+      provider: z.string().optional().describe("可选：指定同步器 ID（默认 lark-doc 或 .sync-providers.json 中的默认同步器）"),
+      docUrlOrId: z.string().optional().describe("可选：指定已有云文档的 URL 或 token（绑定并覆盖更新该文档）"),
+      conversationId: z.string().optional().describe("当前对话 ID"),
+      conversationTitle: z.string().optional().describe("当前对话标题"),
+      workspace: z.string().optional().describe("当前项目目录路径"),
+    },
+    _meta: UI_RESULT_META,
+  },
+  async ({ boardId, provider, docUrlOrId, conversationId, conversationTitle, workspace }) => {
+    const resolved = storage.resolveBoard({ boardId, conversationId, workspace });
+    const target = resolved.board;
+    if (!target) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "未找到可同步的项目公告频道。" }],
+      };
+    }
+
+    const res = syncBoardToCloud(storage.dataDir, target, { provider, docUrlOrId });
+    if (!res.ok) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: res.message }],
+        structuredContent: {
+          ...buildSnapshot({ boardId: target.id, conversationId, conversationTitle, workspace }),
+          cloudSyncResult: res,
+        },
+      };
+    }
+
+    const updated = storage.setCloudDoc(target.id, makeCloudDocBinding(res, target.cloudDoc)) || target;
+    const snapshot = buildSnapshot({ boardId: updated.id, conversationId, conversationTitle, workspace });
+    return {
+      content: [
+        {
+          type: "text",
+          text: `${res.message}\n频道: ${updated.title} (${updated.id})\n本地 .md: ${updated.filePath}`,
+        },
+      ],
+      structuredContent: {
+        ...snapshot,
+        cloudSyncResult: res,
+      },
+    };
+  }
+);
+
+server.registerTool(
   "delete_project_board",
   {
     title: "删除项目公告",
@@ -841,6 +905,101 @@ server.registerTool(
         }),
         filePath: saved.filePath,
         handoffPrompt: buildHandoffPrompt(saved),
+      },
+    };
+  }
+);
+
+server.registerTool(
+  "app_sync_cloud_doc",
+  {
+    title: "Sync board to cloud doc",
+    description: "App-only: sync current board to Feishu Docx or a custom CLI provider.",
+    inputSchema: {
+      boardId: z.string(),
+      provider: z.string().optional(),
+      docUrlOrId: z.string().optional(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async ({ boardId, provider, docUrlOrId, conversationId, conversationTitle, workspace }) => {
+    const target = storage.getBoard(boardId);
+    if (!target) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: "not-found" }],
+      };
+    }
+    const res = syncBoardToCloud(storage.dataDir, target, { provider, docUrlOrId });
+    if (res.ok) {
+      storage.setCloudDoc(target.id, makeCloudDocBinding(res, target.cloudDoc));
+    }
+    return {
+      content: [{ type: "text", text: res.message }],
+      structuredContent: {
+        ...buildSnapshot({ boardId: target.id, conversationId, conversationTitle, workspace }),
+        cloudSyncResult: res,
+      },
+    };
+  }
+);
+
+server.registerTool(
+  "app_bind_cloud_doc",
+  {
+    title: "Bind existing cloud doc URL",
+    description: "App-only: bind or clear an existing cloud document URL on a board.",
+    inputSchema: {
+      boardId: z.string(),
+      provider: z.string().optional(),
+      docUrl: z.string().optional(),
+      clear: z.boolean().optional(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async ({ boardId, provider, docUrl, clear, conversationId, conversationTitle, workspace }) => {
+    if (clear) {
+      storage.setCloudDoc(boardId, null);
+    } else if (docUrl && docUrl.trim()) {
+      storage.setCloudDoc(boardId, {
+        provider: provider?.trim() || "lark-doc",
+        docUrl: docUrl.trim(),
+        docId: docUrl.trim(),
+      });
+    }
+    return {
+      content: [{ type: "text", text: clear ? "cleared" : "bound" }],
+      structuredContent: buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
+    };
+  }
+);
+
+server.registerTool(
+  "app_init_providers_config",
+  {
+    title: "Create sample sync providers config",
+    description: "App-only: create sample .sync-providers.json in dataDir.",
+    inputSchema: {
+      boardId: z.string().optional(),
+      conversationId: z.string().optional(),
+      conversationTitle: z.string().optional(),
+      workspace: z.string().optional(),
+    },
+    _meta: APP_ONLY_META,
+  },
+  async ({ boardId, conversationId, conversationTitle, workspace }) => {
+    const cfgPath = ensureSampleProvidersConfig(storage.dataDir);
+    return {
+      content: [{ type: "text", text: cfgPath }],
+      structuredContent: {
+        ...buildSnapshot({ boardId, conversationId, conversationTitle, workspace }),
+        providersConfigPath: cfgPath,
       },
     };
   }

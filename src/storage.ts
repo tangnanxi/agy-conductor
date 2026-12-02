@@ -21,6 +21,13 @@ export interface DocLink {
   notes?: string;
 }
 
+export interface CloudDocBinding {
+  provider: string;
+  docId?: string;
+  docUrl?: string;
+  lastSyncedAt?: string;
+}
+
 export interface BoardMeta {
   id: string;
   title: string;
@@ -30,6 +37,7 @@ export interface BoardMeta {
   workspaces: string[];
   projects: ProjectLink[];
   docs: DocLink[];
+  cloudDoc?: CloudDocBinding;
   updatedAt: string;
   filePath: string;
   preview: string;
@@ -48,6 +56,7 @@ export interface SaveBoardInput {
   workspaces?: string[];
   projects?: ProjectLink[];
   docs?: DocLink[];
+  cloudDoc?: CloudDocBinding | null;
   content: string;
   append?: boolean;
 }
@@ -646,6 +655,28 @@ function ensureHandoffFooter(content: string): string {
   return upsertMarkdownSection(content, SECTION_HANDOFF, HANDOFF_FOOTER_BODY);
 }
 
+function parseCloudDocValue(val: string): CloudDocBinding | undefined {
+  if (!val || val === "null" || val === "{}") return undefined;
+  try {
+    const parsed = JSON.parse(val);
+    if (!parsed || typeof parsed !== "object") return undefined;
+    const provider = typeof parsed.provider === "string" && parsed.provider.trim() ? parsed.provider.trim() : "";
+    const docId = typeof parsed.docId === "string" && parsed.docId.trim() ? parsed.docId.trim() : undefined;
+    const docUrl = typeof parsed.docUrl === "string" && parsed.docUrl.trim() ? parsed.docUrl.trim() : undefined;
+    const lastSyncedAt =
+      typeof parsed.lastSyncedAt === "string" && parsed.lastSyncedAt.trim() ? parsed.lastSyncedAt.trim() : undefined;
+    if (!provider && !docId && !docUrl) return undefined;
+    return {
+      provider: provider || "lark-doc",
+      ...(docId ? { docId } : {}),
+      ...(docUrl ? { docUrl } : {}),
+      ...(lastSyncedAt ? { lastSyncedAt } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 function parseFrontmatter(raw: string, fallbackId: string, fileStat: fs.Stats): Omit<Board, "filePath" | "preview"> {
   const normalized = raw.replace(/\r\n/g, "\n");
   if (!normalized.startsWith("---\n")) {
@@ -690,6 +721,7 @@ function parseFrontmatter(raw: string, fallbackId: string, fileStat: fs.Stats): 
   let workspaces: string[] = [];
   let projects: ProjectLink[] = [];
   let docs: DocLink[] = [];
+  let cloudDoc: CloudDocBinding | undefined;
   let updatedAt = fileStat.mtime.toISOString();
 
   for (const line of fmBlock.split("\n")) {
@@ -716,10 +748,12 @@ function parseFrontmatter(raw: string, fallbackId: string, fileStat: fs.Stats): 
       projects = parseProjectsValue(val);
     } else if (key === "docs") {
       docs = parseDocsValue(val);
+    } else if (key === "cloudDoc") {
+      cloudDoc = parseCloudDocValue(val);
     }
   }
 
-  return { id, title, tags, pinned, conversations, workspaces, projects, docs, updatedAt, content: body };
+  return { id, title, tags, pinned, conversations, workspaces, projects, docs, ...(cloudDoc ? { cloudDoc } : {}), updatedAt, content: body };
 }
 
 function serializeBoard(board: {
@@ -731,6 +765,7 @@ function serializeBoard(board: {
   workspaces: string[];
   projects: ProjectLink[];
   docs: DocLink[];
+  cloudDoc?: CloudDocBinding;
   updatedAt: string;
   content: string;
 }): string {
@@ -744,6 +779,7 @@ function serializeBoard(board: {
     `workspaces: ${JSON.stringify(board.workspaces)}`,
     `projects: ${JSON.stringify(board.projects)}`,
     `docs: ${JSON.stringify(board.docs)}`,
+    ...(board.cloudDoc ? [`cloudDoc: ${JSON.stringify(board.cloudDoc)}`] : []),
     `updatedAt: ${JSON.stringify(board.updatedAt)}`,
     "---",
     "",
@@ -1007,6 +1043,7 @@ export class BoardStorage {
     const conversations = normalizeConversations(input.conversations ?? existing?.conversations ?? []);
     const projects = normalizeProjects(input.projects ?? existing?.projects ?? []);
     const docs = normalizeDocs(input.docs ?? existing?.docs ?? []);
+    const cloudDoc = input.cloudDoc === null ? undefined : input.cloudDoc ?? existing?.cloudDoc;
     const workspaces = normalizeWorkspaces([
       ...(input.workspaces ?? existing?.workspaces ?? []),
       ...projects.map((p) => p.localPath || "").filter(Boolean),
@@ -1027,6 +1064,7 @@ export class BoardStorage {
       workspaces,
       projects,
       docs,
+      ...(cloudDoc ? { cloudDoc } : {}),
       updatedAt,
       content: nextContent,
     };
@@ -1379,6 +1417,23 @@ export class BoardStorage {
       workspaces: target.workspaces.filter((w) => w !== norm),
       projects: target.projects,
       content: target.content,
+    });
+  }
+
+  setCloudDoc(boardId: string, cloudDoc: CloudDocBinding | null): Board | null {
+    const existing = this.getBoard(boardId);
+    if (!existing) return null;
+    return this.saveBoard({
+      id: existing.id,
+      title: existing.title,
+      tags: existing.tags,
+      pinned: existing.pinned,
+      conversations: existing.conversations,
+      workspaces: existing.workspaces,
+      projects: existing.projects,
+      docs: existing.docs,
+      cloudDoc,
+      content: existing.content,
     });
   }
 

@@ -16,6 +16,21 @@ interface ProjectLink {
   notes?: string;
 }
 
+interface CloudDocBinding {
+  provider: string;
+  docId?: string;
+  docUrl?: string;
+  lastSyncedAt?: string;
+}
+
+interface CloudProviderInfo {
+  id: string;
+  label: string;
+  kind: "builtin" | "custom";
+  available: boolean;
+  hint?: string;
+}
+
 interface BoardMeta {
   id: string;
   title: string;
@@ -24,6 +39,7 @@ interface BoardMeta {
   conversations: ConversationBinding[];
   workspaces: string[];
   projects?: ProjectLink[];
+  cloudDoc?: CloudDocBinding;
   updatedAt: string;
   filePath: string;
   preview: string;
@@ -46,10 +62,12 @@ interface Snapshot {
   revision: string;
   boards: BoardMeta[];
   activeBoard: Board | null;
+  cloudProviders?: CloudProviderInfo[];
+  providersConfigPath?: string;
   context?: ActiveContext;
 }
 
-const app = new App({ name: "ProjectBoard", version: "1.2.0" }, {});
+const app = new App({ name: "Pinboard", version: "1.2.0" }, {});
 
 let state: Snapshot = {
   dataDir: "",
@@ -70,6 +88,8 @@ let canUpdateContext = false;
 let canOpenLinks = false;
 let canSendMessage = false;
 let showQuickSync = false;
+let showCloudSync = false;
+let cloudSyncing = false;
 let syncInFlight = false;
 
 const tabsListEl = document.getElementById("tabsList")!;
@@ -114,6 +134,11 @@ function buildHandoffPrompt(board: Pick<BoardMeta, "title" | "filePath">): strin
 
 function buildAiSyncTriggerPrompt(board: Pick<BoardMeta, "id" | "title">): string {
   return `请提炼当前会话进展（当前目标、已完成、进行中、关键决策、下一步，以及新增的项目路径/GitLab/参考文档），调用 project-board 的 sync_context_progress 工具同步到频道「${board.title}」(boardId: "${board.id}")，并直接把本地 .md 路径和交接提示词输出给我。`;
+}
+
+function buildAiCloudSyncPrompt(board: Pick<BoardMeta, "id" | "title" | "filePath" | "cloudDoc">): string {
+  const existing = board.cloudDoc?.docUrl ? `（已绑定云文档：${board.cloudDoc.docUrl}，请直接更新该文档）` : "";
+  return `请将本地上下文频道「${board.title}」(boardId: "${board.id}", 文件: ${board.filePath}) 的内容同步到云文档${existing}。可优先调用 project-board 的 sync_to_cloud_doc，或使用当前环境已安装的云文档 Skill/MCP 完成同步，并把云文档链接发给我。`;
 }
 
 function buildLocateCurrentConvPrompt(): string {
@@ -514,6 +539,7 @@ function renderHeaderAndBody() {
   const board = state.activeBoard;
   if (!board) {
     showQuickSync = false;
+    showCloudSync = false;
     renderQuickSyncDrawer(null);
     boardHeaderEl.innerHTML = "";
     boardBodyEl.innerHTML = `
@@ -584,12 +610,19 @@ function renderHeaderAndBody() {
 
   const bindingsRow = `<div class="bindings-row">${convSummaryHtml}${wsChips}${projChips}</div>`;
 
+  const cloudDocPill = board.cloudDoc?.docUrl
+    ? `<button id="openCloudDocBtn" class="tag-pill active-filter" title="打开绑定的云文档: ${escapeHtml(
+        board.cloudDoc.docUrl
+      )}">☁️ 打开云文档</button>`
+    : "";
+
   boardHeaderEl.innerHTML = `
     <div class="board-title-group">
       <h1 class="board-title">${board.pinned ? "📌 " : ""}${escapeHtml(board.title)}</h1>
       <div class="board-meta">
         <span>最近修改: ${escapeHtml(formatRelativeTime(board.updatedAt))}</span>
         <button id="copyPathInlineBtn" class="tag-pill" title="点击复制本地 .md 路径: ${escapeHtml(board.filePath)}">📄 ${escapeHtml(board.id)}.md</button>
+        ${cloudDocPill}
         ${tagsHtml}
         ${activeTagFilter ? `<button id="clearTagBtn" class="tag-pill">清除筛选 ✕</button>` : ""}
       </div>
@@ -597,6 +630,7 @@ function renderHeaderAndBody() {
     </div>
     <div class="header-actions">
       <button id="syncProgressBtn" class="icon-btn accent-outline" title="一键让当前会话 AI 提炼并同步进度到本频道（无需手动找 MCP）">⚡ 同步进度</button>
+      <button id="cloudSyncBtn" class="icon-btn" title="同步到飞书云文档或自定义文档 CLI（可配置 .sync-providers.json）">☁️ 同步云文档</button>
       ${
         canSendMessage
           ? `<button id="startNewConvBtn" class="icon-btn" title="基于本公告 .md 上下文拉起新对话并自动绑定">🚀 开新对话</button>`
@@ -729,7 +763,24 @@ function renderHeaderAndBody() {
     await copyText(buildBindCurrentConvPrompt(board), "已复制绑定指令，发给目标对话即可绑定");
   });
 
+  document.getElementById("openCloudDocBtn")?.addEventListener("click", () => {
+    const url = board.cloudDoc?.docUrl;
+    if (!url) return;
+    if (canOpenLinks) {
+      void app.openLink({ url });
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  });
+
+  document.getElementById("cloudSyncBtn")?.addEventListener("click", () => {
+    showCloudSync = !showCloudSync;
+    if (showCloudSync) showQuickSync = false;
+    renderQuickSyncDrawer(board);
+  });
+
   document.getElementById("syncProgressBtn")?.addEventListener("click", async () => {
+    showCloudSync = false;
     const triggerPrompt = buildAiSyncTriggerPrompt(board);
     if (canSendMessage) {
       try {
@@ -828,9 +879,152 @@ function renderHeaderAndBody() {
 }
 
 function renderQuickSyncDrawer(board: Board | null) {
-  if (!showQuickSync || !board || isEditing || isCreating) {
+  if ((!showQuickSync && !showCloudSync) || !board || isEditing || isCreating) {
     quickSyncDrawerEl.classList.remove("visible");
     quickSyncDrawerEl.innerHTML = "";
+    return;
+  }
+
+  if (showCloudSync) {
+    const providers = state.cloudProviders || [];
+    const selectedProvider =
+      board.cloudDoc?.provider || providers.find((p) => p.available)?.id || providers[0]?.id || "lark-doc";
+    const optionsHtml = providers
+      .map(
+        (p) =>
+          `<option value="${escapeHtml(p.id)}"${p.id === selectedProvider ? " selected" : ""}>${escapeHtml(
+            `${p.label} (${p.available ? "可用" : "未检测到 CLI"})`
+          )}</option>`
+      )
+      .join("");
+    const anyAvailable = providers.some((p) => p.available);
+    const syncedAtHint = board.cloudDoc?.lastSyncedAt
+      ? `上次同步：${escapeHtml(formatRelativeTime(board.cloudDoc.lastSyncedAt))}`
+      : "首次同步将自动新建云文档并绑定链接";
+
+    quickSyncDrawerEl.classList.add("visible");
+    quickSyncDrawerEl.innerHTML = `
+      <div class="quick-sync-header">
+        <span>☁️ 同步「${escapeHtml(board.title)}」到云文档</span>
+        <span style="font-size:11.5px;font-weight:400;color:var(--text-tertiary)">${syncedAtHint}</span>
+      </div>
+      <div class="quick-sync-grid">
+        <select id="csProvider" class="text-input">${optionsHtml}</select>
+        <input id="csDocUrl" class="text-input" placeholder="可选：粘贴已有云文档 URL 或 Token（留空则自动新建）" value="${escapeHtml(
+          board.cloudDoc?.docUrl || ""
+        )}" />
+      </div>
+      <div class="quick-sync-actions">
+        <button id="csInitCfgBtn" class="icon-btn" title="生成 .sync-providers.json 模板，接入任意自定义文档 CLI">配置自定义 CLI</button>
+        ${
+          canSendMessage
+            ? `<button id="csAiSyncBtn" class="icon-btn" title="委托当前对话 AI 使用已安装的云文档 Skill/MCP 同步">🤖 让 AI 同步</button>`
+            : ""
+        }
+        <button id="csBindOnlyBtn" class="icon-btn" title="仅保存云文档链接作为快捷入口，不执行 CLI">仅绑定链接</button>
+        <button id="csCancelBtn" class="icon-btn">关闭</button>
+        <button id="csRunBtn" class="icon-btn primary"${cloudSyncing ? " disabled" : ""}>${
+          cloudSyncing ? "同步中…" : anyAvailable ? "☁️ 立即同步" : "☁️ 尝试同步"
+        }</button>
+      </div>
+    `;
+
+    document.getElementById("csCancelBtn")?.addEventListener("click", () => {
+      showCloudSync = false;
+      renderQuickSyncDrawer(board);
+    });
+
+    document.getElementById("csInitCfgBtn")?.addEventListener("click", async () => {
+      const res = await callAppTool("app_init_providers_config", {
+        boardId: board.id,
+        conversationId: activeContext.conversationId,
+        conversationTitle: activeContext.conversationTitle,
+        workspace: activeContext.workspace,
+      });
+      const cfgPath =
+        (res.structuredContent as { providersConfigPath?: string } | undefined)?.providersConfigPath ||
+        state.providersConfigPath ||
+        "~/.project-boards/.sync-providers.json";
+      await copyText(cfgPath, `已生成并复制配置文件路径：${cfgPath}`);
+    });
+
+    document.getElementById("csAiSyncBtn")?.addEventListener("click", async () => {
+      const prompt = buildAiCloudSyncPrompt(board);
+      try {
+        const res = await app.sendMessage({
+          role: "user",
+          content: [{ type: "text", text: prompt }],
+        });
+        if (!res?.isError) {
+          showCloudSync = false;
+          renderQuickSyncDrawer(board);
+          showToast("已委托当前 AI 同步到云文档");
+          return;
+        }
+      } catch {
+        // fallback copy
+      }
+      await copyText(prompt, "已复制云同步指令，发给 AI 即可执行");
+    });
+
+    document.getElementById("csBindOnlyBtn")?.addEventListener("click", async () => {
+      const provider = (document.getElementById("csProvider") as HTMLSelectElement).value;
+      const docUrl = (document.getElementById("csDocUrl") as HTMLInputElement).value.trim();
+      if (!docUrl) {
+        await callAppTool("app_bind_cloud_doc", {
+          boardId: board.id,
+          clear: true,
+          conversationId: activeContext.conversationId,
+          conversationTitle: activeContext.conversationTitle,
+          workspace: activeContext.workspace,
+        });
+        showToast("已清除云文档绑定");
+        return;
+      }
+      await callAppTool("app_bind_cloud_doc", {
+        boardId: board.id,
+        provider,
+        docUrl,
+        conversationId: activeContext.conversationId,
+        conversationTitle: activeContext.conversationTitle,
+        workspace: activeContext.workspace,
+      });
+      showCloudSync = false;
+      renderQuickSyncDrawer(board);
+      showToast("已绑定云文档链接");
+    });
+
+    document.getElementById("csRunBtn")?.addEventListener("click", async () => {
+      if (cloudSyncing) return;
+      const provider = (document.getElementById("csProvider") as HTMLSelectElement).value;
+      const docUrlOrId = (document.getElementById("csDocUrl") as HTMLInputElement).value.trim();
+      cloudSyncing = true;
+      renderQuickSyncDrawer(board);
+      try {
+        const res = await callAppTool("app_sync_cloud_doc", {
+          boardId: board.id,
+          provider,
+          docUrlOrId: docUrlOrId || undefined,
+          conversationId: activeContext.conversationId,
+          conversationTitle: activeContext.conversationTitle,
+          workspace: activeContext.workspace,
+        });
+        const syncRes = (
+          res.structuredContent as { cloudSyncResult?: { ok: boolean; message: string; docUrl?: string } } | undefined
+        )?.cloudSyncResult;
+        if (syncRes?.ok) {
+          showCloudSync = false;
+          showToast("已同步到云文档");
+        } else {
+          showToast(syncRes?.message || "云同步失败，请检查 CLI 登录状态");
+        }
+      } catch {
+        showToast("云同步请求失败");
+      } finally {
+        cloudSyncing = false;
+        renderQuickSyncDrawer(state.activeBoard);
+      }
+    });
     return;
   }
 
@@ -896,6 +1090,7 @@ function renderQuickSyncDrawer(board: Board | null) {
 
 function renderEditor() {
   showQuickSync = false;
+  showCloudSync = false;
   quickSyncDrawerEl.classList.remove("visible");
   quickSyncDrawerEl.innerHTML = "";
   const board = isCreating ? null : state.activeBoard;

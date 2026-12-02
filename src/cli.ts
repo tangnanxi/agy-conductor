@@ -1,4 +1,5 @@
 import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
+import { listCloudProviders, makeCloudDocBinding, syncBoardToCloud } from "./cloud-sync.js";
 
 function parseArgs(argv: string[]) {
   const positionals: string[] = [];
@@ -53,6 +54,8 @@ function printHelp() {
   project-board log --flow <流程名> --result <结果> [--board <id>] [--workspace <path>] [--source <来源>] [--project <项目>]
   project-board progress [--board <id>] [--workspace <path>] [--goal <目标>] [--summary <摘要>] [--completed "a;b"] [--in-progress "c"] [--blockers "d"] [--decisions "e"] [--next "f"] [--note <公告补充>] [--source <来源>]
   project-board link --board <id> --name <项目名> [--path <本机路径>] [--git <GitLab链接>] [--notes <说明>]
+  project-board sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>]
+  project-board providers [--data-dir <dir>]
 `);
 }
 
@@ -148,6 +151,29 @@ if (cmd === "list") {
     process.exit(1);
   }
   console.log(updated.filePath);
+} else if (cmd === "providers") {
+  const providers = listCloudProviders(storage.dataDir);
+  for (const p of providers) {
+    console.log(`${p.available ? "[可用]" : "[未安装]"} ${p.id} (${p.label}) - ${p.hint || ""}`);
+  }
+} else if (cmd === "sync-cloud") {
+  const boardId = getStr(flags, "board", "id");
+  const workspace = getStr(flags, "workspace", "cwd") || (boardId ? undefined : process.cwd());
+  const resolved = storage.resolveBoard({ boardId, workspace });
+  if (!resolved.board) {
+    console.error("未找到匹配的上下文频道。");
+    process.exit(1);
+  }
+  const res = syncBoardToCloud(storage.dataDir, resolved.board, {
+    provider: getStr(flags, "provider"),
+    docUrlOrId: getStr(flags, "doc", "url"),
+  });
+  if (!res.ok) {
+    console.error(res.message);
+    process.exit(1);
+  }
+  storage.setCloudDoc(resolved.board.id, makeCloudDocBinding(res, resolved.board.cloudDoc));
+  console.log(res.docUrl || res.message);
 } else {
   console.error(`未知命令: ${cmd}`);
   printHelp();

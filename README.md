@@ -1,6 +1,6 @@
-# Project Board MCP（项目公告板 & 跨 AI 上下文同步频道）
+# Pinboard (`project-board-mcp`)
 
-类似飞书「群公告」的项目信息板与 **跨 AI / 跨会话上下文同步** MCP App，支持 **Antigravity** 与 **OpenAI Codex Desktop App** 双端原生侧边面板与全局入口，并支持通过**本地 `.md` 文件路径**在任意本地 AI 工具及同 IDE 不同会话间低 Token 无损交接上下文。
+面向 **Antigravity** 与 **OpenAI Codex Desktop** 的开源 **跨 AI / 跨会话上下文同步 & 飞书群公告式项目信息板** MCP App。通过本地共享 `.md` 文件实现低 Token 上下文交接，支持按对话自动识别专属公告、15 轮 / `git push` 自动提醒，以及可插拔云文档一键同步（内置飞书 `lark-cli` 自动探测，并支持任意自定义文档 CLI）。
 
 ## 核心特性
 
@@ -19,9 +19,39 @@
 - `log_workflow_event`（自动触发）：向 `⚙️ 自动化流程记录` 追加精简执行摘要并自动裁剪。
 - `link_project_to_board`（跨项目关联）：将项目的本机路径、GitLab 链接与说明挂到指定频道。
 
+- `sync_to_cloud_doc`（云文档同步）：将当前频道同步到飞书云文档（自动探测 `lark-cli`）或 `.sync-providers.json` 中配置的任意自定义文档 CLI。
+
+## 可插拔云文档同步（通用能力）
+
+Pinboard 不强依赖任何特定本地 CLI，也不写死个人路径，采用**自动探测 + 自定义命令模板**的通用同步架构：
+
+1. **内置自动探测**：如果本机 `PATH` 中已安装并登录 `lark-cli`，自动激活 **`lark-doc`（飞书 Docx）** 同步器，首次点击面板「☁️ 同步云文档」自动创建并绑定链接，后续点击覆盖更新同一篇文档。
+2. **接入任意其他云文档 CLI**：在 `~/.project-boards/.sync-providers.json`（或面板内点击「配置自定义 CLI」自动生成模板）中声明任意本地 CLI（Notion / 语雀 / Google Docs / 内部 Wiki 脚本等），支持 `{{title}}`、`{{file}}`、`{{docId}}`、`{{docUrl}}`、`{{boardId}}` 占位符：
+
+```json
+{
+  "defaultProvider": "lark-doc",
+  "providers": {
+    "my-wiki": {
+      "label": "内部 Wiki",
+      "bin": "my-wiki-cli",
+      "createCmd": "my-wiki-cli create --title {{title}} --file {{file}}",
+      "updateCmd": "my-wiki-cli update --id {{docId}} --file {{file}}"
+    }
+  }
+}
+```
+
+3. **零 CLI 兜底**：未安装任何云文档 CLI 时，仍支持在面板中「仅绑定链接」保存已有云文档快捷入口，或点击「🤖 让 AI 同步」委托当前会话中已安装的任意云文档 MCP/Skill 完成同步。
+
 ## 轻量 CLI 用法
 
 ```bash
+# 查看本机可用的云文档同步器
+node dist/cli.mjs providers
+
+# 一键同步到云文档（飞书 Docx 或自定义 CLI）
+node dist/cli.mjs sync-cloud --board my-channel
 # 自动化流程完成后记录摘要
 node dist/cli.mjs log --board my-channel --flow "构建并部署预发" --result "成功，版本号 v1.2.0" --source Hook
 
