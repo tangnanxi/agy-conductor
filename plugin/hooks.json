@@ -16,7 +16,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "run_command|.*sync_context_progress.*",
+        "matcher": "run_command|edit_file|write_file|.*sync_context_progress.*",
         "hooks": [
           {
             "type": "command",

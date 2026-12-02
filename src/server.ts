@@ -63,6 +63,7 @@ function buildSnapshot(opts: SnapshotOptions = {}) {
     boards,
     activeBoard: resolved.board,
     cloudProviders: listCloudProviders(storage.dataDir),
+    cloudSuggestions: storage.readSessionSuggestions(effectiveConversationId),
     providersConfigPath: providersConfigPath(storage.dataDir),
     context: {
       conversationId: effectiveConversationId || undefined,
@@ -565,20 +566,23 @@ server.registerTool(
 server.registerTool(
   "sync_to_cloud_doc",
   {
-    title: "同步频道公告到云文档（飞书 / 自定义 CLI）",
+    title: "同步频道公告或专题总结到云文档（飞书 / 自定义 CLI）",
     description:
-      "将指定项目公告/频道的 Markdown 内容一键同步到云文档。默认自动探测本机 PATH 中的 lark-cli（飞书云文档 Docx），也支持 ~/.project-boards/.sync-providers.json 中配置的任意自定义文档 CLI。首次同步自动新建并绑定文档链接，后续同步直接更新同一篇文档。",
+      "将频道整篇公告（mode: board）或某个专项主题总结（mode: topic，传入 customTitle 与 customContent）一键同步到云文档。默认自动探测本机 lark-cli（飞书 Docx），也支持 .sync-providers.json 自定义 CLI。专题模式生成的新云文档会自动把标题与链接回写归档到「📌 项目公告 -> ### 📚 参考文档」。",
     inputSchema: {
       boardId: z.string().optional().describe("目标频道 ID 或标题关键词（不传时按当前对话/目录自动匹配）"),
+      mode: z.enum(["board", "topic"]).optional().describe("默认 board（同步整篇公告）；传 topic 表示沉淀独立专题云文档并自动归档链接到参考文档"),
+      customTitle: z.string().optional().describe("专题模式必填：新云文档的标题，例如「XX 服务部署 SOP」「登录改造说明」"),
+      customContent: z.string().optional().describe("专题模式必填：提炼好的结构化 Markdown 正文"),
       provider: z.string().optional().describe("可选：指定同步器 ID（默认 lark-doc 或 .sync-providers.json 中的默认同步器）"),
-      docUrlOrId: z.string().optional().describe("可选：指定已有云文档的 URL 或 token（绑定并覆盖更新该文档）"),
+      docUrlOrId: z.string().optional().describe("可选：指定已有云文档的 URL 或 token（覆盖更新该文档）"),
       conversationId: z.string().optional().describe("当前对话 ID"),
       conversationTitle: z.string().optional().describe("当前对话标题"),
       workspace: z.string().optional().describe("当前项目目录路径"),
     },
     _meta: UI_RESULT_META,
   },
-  async ({ boardId, provider, docUrlOrId, conversationId, conversationTitle, workspace }) => {
+  async ({ boardId, mode = "board", customTitle, customContent, provider, docUrlOrId, conversationId, conversationTitle, workspace }) => {
     const resolved = storage.resolveBoard({ boardId, conversationId, workspace });
     const target = resolved.board;
     if (!target) {
@@ -588,7 +592,13 @@ server.registerTool(
       };
     }
 
-    const res = syncBoardToCloud(storage.dataDir, target, { provider, docUrlOrId });
+    const res = syncBoardToCloud(storage.dataDir, target, {
+      provider,
+      docUrlOrId,
+      mode,
+      customTitle,
+      customContent,
+    });
     if (!res.ok) {
       return {
         isError: true,
@@ -600,13 +610,28 @@ server.registerTool(
       };
     }
 
-    const updated = storage.setCloudDoc(target.id, makeCloudDocBinding(res, target.cloudDoc)) || target;
+    let updated = target;
+    if (mode === "topic") {
+      if (res.docUrl) {
+        updated =
+          storage.addDoc(target.id, {
+            title: customTitle?.trim() || `${target.title} 专题总结`,
+            url: res.docUrl,
+            notes: "专题云文档",
+          }) || target;
+      }
+    } else {
+      updated = storage.setCloudDoc(target.id, makeCloudDocBinding(res, target.cloudDoc)) || target;
+    }
+
     const snapshot = buildSnapshot({ boardId: updated.id, conversationId, conversationTitle, workspace });
     return {
       content: [
         {
           type: "text",
-          text: `${res.message}\n频道: ${updated.title} (${updated.id})\n本地 .md: ${updated.filePath}`,
+          text: `${res.message}${
+            mode === "topic" && res.docUrl ? "\n（已自动归档到项目公告「### 📚 参考文档」）" : ""
+          }\n频道: ${updated.title} (${updated.id})\n本地 .md: ${updated.filePath}`,
         },
       ],
       structuredContent: {

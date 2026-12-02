@@ -232,6 +232,68 @@
         justify-content: flex-end;
         gap: 6px;
         margin-top: 2px;
+        flex-wrap: wrap;
+      }
+
+      .topic-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .topic-option {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 7px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--border-primary);
+        background: var(--bg-primary);
+        cursor: pointer;
+        font-size: 12.5px;
+      }
+
+      .topic-option:hover {
+        border-color: var(--accent);
+      }
+
+      .topic-option input[type="checkbox"] {
+        margin-top: 3px;
+        flex-shrink: 0;
+      }
+
+      .topic-option-body {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1;
+      }
+
+      .topic-option-top {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .topic-title {
+        font-weight: 600;
+        color: var(--text-primary);
+      }
+
+      .topic-style-badge {
+        font-size: 10.5px;
+        padding: 0 5px;
+        border-radius: 4px;
+        background: var(--accent-bg);
+        color: var(--accent);
+      }
+
+      .topic-evidence {
+        font-size: 11.5px;
+        color: var(--text-tertiary);
+        word-break: break-word;
       }
 
       /* Context & Sync Banners */
@@ -387,6 +449,116 @@
         flex-wrap: wrap;
         justify-content: flex-start;
         width: 100%;
+        position: relative;
+      }
+
+      /* Overflow "..." Dropdown Menu */
+      .more-menu-wrap {
+        position: relative;
+        display: inline-flex;
+      }
+
+      .more-menu {
+        display: none;
+        position: absolute;
+        top: calc(100% + 4px);
+        right: 0;
+        min-width: 176px;
+        padding: 4px;
+        border-radius: 8px;
+        background: var(--bg-primary);
+        border: 1px solid var(--border-primary);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
+        z-index: 40;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .more-menu.open {
+        display: flex;
+      }
+
+      .more-menu-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+        padding: 6px 10px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text-primary);
+        font-size: 12.5px;
+        text-align: left;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .more-menu-item:hover {
+        background: var(--bg-secondary);
+      }
+
+      .more-menu-item.danger {
+        color: var(--danger);
+      }
+
+      .more-menu-divider {
+        height: 1px;
+        background: var(--border-primary);
+        margin: 3px 4px;
+      }
+
+      /* Open Borderless Canvas Editor (Notion / Feishu style) */
+      .inline-title-input {
+        width: 100%;
+        padding: 0;
+        margin: 0;
+        border: none;
+        background: transparent;
+        color: var(--text-primary);
+        font-family: inherit;
+        font-size: 18px;
+        font-weight: 700;
+        line-height: 1.35;
+        outline: none;
+      }
+
+      .open-editor-wrap {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        min-height: 300px;
+      }
+
+      .open-editor {
+        flex: 1;
+        width: 100%;
+        min-height: 320px;
+        padding: 0;
+        margin: 0;
+        border: none;
+        background: transparent;
+        color: var(--text-primary);
+        font-family: var(--font-family);
+        font-size: 14px;
+        line-height: 1.75;
+        resize: none;
+        outline: none;
+      }
+
+      .open-editor-tip {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-top: 8px;
+        margin-top: 8px;
+        border-top: 1px dashed var(--border-primary);
+        font-size: 11.5px;
+        color: var(--text-tertiary);
+      }
+
+      .md-view {
+        min-height: 220px;
       }
 
       /* Content Area */

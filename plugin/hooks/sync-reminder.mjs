@@ -8,6 +8,7 @@ const BOARDS_DIR = process.env.PROJECT_BOARD_DATA_DIR || path.join(os.homedir(),
 const STATE_DIR = process.env.PLUGIN_DATA || BOARDS_DIR;
 const STATE_FILE = path.join(STATE_DIR, ".hook-state.json");
 const ACTIVE_SESSION_FILE = path.join(BOARDS_DIR, ".active-session.json");
+const SUGGESTIONS_FILE = path.join(BOARDS_DIR, ".session-suggestions.json");
 
 function readStdin() {
   try {
@@ -16,6 +17,18 @@ function readStdin() {
   } catch {
     return {};
   }
+}
+
+function readJsonSafe(filePath, fallback) {
+  try {
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  } catch {
+    // ignore corrupt json
+  }
+  return fallback;
 }
 
 function writeJsonAtomic(filePath, data) {
@@ -42,19 +55,10 @@ function recordActiveSession(payload) {
 }
 
 function loadState() {
-  try {
-    if (fs.existsSync(STATE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
-      if (parsed && typeof parsed === "object") return parsed;
-    }
-  } catch {
-    // ignore corrupt state
-  }
-  return { conversations: {} };
+  return readJsonSafe(STATE_FILE, { conversations: {} });
 }
 
 function saveState(state) {
-  // Prune stale conversations (> 100 entries)
   const entries = Object.entries(state.conversations || {});
   if (entries.length > 100) {
     entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
@@ -68,12 +72,47 @@ function getConvState(state, convId) {
     state.conversations[convId] = {
       turnsSinceSync: 0,
       pendingPush: null,
+      editedFiles: [],
+      hadRecentError: false,
       updatedAt: Date.now(),
     };
   }
   const c = state.conversations[convId];
+  if (!Array.isArray(c.editedFiles)) c.editedFiles = [];
   c.updatedAt = Date.now();
   return c;
+}
+
+function upsertSuggestion(convId, item) {
+  if (!convId || convId === "default") return;
+  const store = readJsonSafe(SUGGESTIONS_FILE, { conversations: {} });
+  if (!store.conversations || typeof store.conversations !== "object") {
+    store.conversations = {};
+  }
+  const list = Array.isArray(store.conversations[convId]) ? store.conversations[convId] : [];
+  const idx = list.findIndex((s) => s.id === item.id);
+  const nextItem = {
+    ...item,
+    updatedAt: Date.now(),
+  };
+  if (idx >= 0) {
+    list[idx] = nextItem;
+  } else {
+    list.unshift(nextItem);
+  }
+  store.conversations[convId] = list.slice(0, 6);
+
+  // Prune old conversations (> 60)
+  const convEntries = Object.entries(store.conversations);
+  if (convEntries.length > 60) {
+    convEntries.sort((a, b) => {
+      const aMax = Math.max(0, ...(a[1] || []).map((x) => x.updatedAt || 0));
+      const bMax = Math.max(0, ...(b[1] || []).map((x) => x.updatedAt || 0));
+      return bMax - aMax;
+    });
+    store.conversations = Object.fromEntries(convEntries.slice(0, 50));
+  }
+  writeJsonAtomic(SUGGESTIONS_FILE, store);
 }
 
 function makeUserMarkdownResult(markdown) {
@@ -93,15 +132,25 @@ function makeUserMarkdownResult(markdown) {
 
 function isGitPushCommand(cmd) {
   if (!cmd || typeof cmd !== "string") return false;
-  // Match `git push` (or `git -C ... push`) as a real command invocation
   return /(?:^|[;&|]\s*|\n\s*)git(?:\s+-[A-Za-z]\s+\S+|\s+--\S+)*\s+push\b/i.test(cmd);
+}
+
+function isDeployOrReleaseCommand(cmd) {
+  if (!cmd || typeof cmd !== "string") return false;
+  return /\b(deploy|kubectl\s+(apply|rollout|set)|helm\s+(upgrade|install)|gh\s+release|docker\s+push|scp\s+)\b/i.test(
+    cmd
+  );
+}
+
+function isTestCommand(cmd) {
+  if (!cmd || typeof cmd !== "string") return false;
+  return /\b(pytest|vitest|jest|mocha|go\s+test|cargo\s+test|npm\s+test|pnpm\s+test|yarn\s+test)\b/i.test(cmd);
 }
 
 const payload = readStdin();
 const eventName = payload.hookEventName || "";
 const convId = payload.conversationId || "default";
 
-// Always record active conversationId & workspace so manual "+ -> 项目公告" clicks auto-detect it
 recordActiveSession(payload);
 
 const state = loadState();
@@ -114,18 +163,63 @@ if (eventName === "PostToolUse") {
   const hasError = Boolean(payload.error);
 
   if (toolName.includes("sync_context_progress") && !hasError) {
-    // Reset turn counter whenever the user syncs context progress
     conv.turnsSinceSync = 0;
     conv.pendingPush = null;
     saveState(state);
-  } else if (toolName === "run_command" && !hasError) {
-    const cmdLine = String(payload.toolCall?.args?.CommandLine || "");
-    if (isGitPushCommand(cmdLine)) {
-      conv.pendingPush = {
-        command: cmdLine.trim().slice(0, 120),
-        at: Date.now(),
-      };
+  } else if ((toolName === "edit_file" || toolName === "write_file") && !hasError) {
+    const targetPath = String(payload.toolCall?.args?.Path || payload.toolCall?.args?.path || "");
+    if (targetPath && !targetPath.includes("/.project-boards/") && !targetPath.includes("/scratch/")) {
+      const base = path.basename(targetPath);
+      if (base && !conv.editedFiles.includes(base)) {
+        conv.editedFiles = [...conv.editedFiles, base].slice(-8);
+      }
+      if (conv.editedFiles.length >= 2) {
+        const preview = conv.editedFiles.slice(-4).join("、");
+        upsertSuggestion(convId, {
+          id: "feature-changes",
+          kind: "feature",
+          title: "本次功能代码改动说明",
+          docStyle: "改动说明 / 技术复盘",
+          evidence: `已修改 ${conv.editedFiles.length} 个文件（${preview}）`,
+        });
+      }
       saveState(state);
+    }
+  } else if (toolName === "run_command") {
+    const cmdLine = String(payload.toolCall?.args?.CommandLine || "");
+    if (hasError) {
+      conv.hadRecentError = true;
+      saveState(state);
+    } else {
+      if (isGitPushCommand(cmdLine) || isDeployOrReleaseCommand(cmdLine)) {
+        const isPush = isGitPushCommand(cmdLine);
+        upsertSuggestion(convId, {
+          id: "deploy-release",
+          kind: "deploy",
+          title: isPush ? "代码发布与推送记录" : "部署与发布流程",
+          docStyle: "部署 / 发布 SOP",
+          evidence: `执行了 ${cmdLine.trim().slice(0, 64)}`,
+        });
+        if (isPush) {
+          conv.pendingPush = {
+            command: cmdLine.trim().slice(0, 120),
+            at: Date.now(),
+          };
+        }
+        saveState(state);
+      } else if (isTestCommand(cmdLine) || conv.hadRecentError) {
+        if (isTestCommand(cmdLine)) {
+          upsertSuggestion(convId, {
+            id: "troubleshoot-verify",
+            kind: "troubleshoot",
+            title: "问题排查与测试验证记录",
+            docStyle: "排查复盘 / 验证记录",
+            evidence: `测试通过：${cmdLine.trim().slice(0, 60)}`,
+          });
+        }
+        conv.hadRecentError = false;
+        saveState(state);
+      }
     }
   }
   output = {};
@@ -135,7 +229,7 @@ if (eventName === "PostToolUse") {
     conv.pendingPush = null;
     saveState(state);
     output = makeUserMarkdownResult(
-      `> 🚀 **检测到代码已 \`git push\`**（\`${pushInfo.command}\`）：建议顺手把本次改动与任务进度同步到项目公告 \`.md\`，方便跨会话 / 跨 AI 接力。可直接回复「**同步进度**」或点击右侧「项目公告」面板的 **⚡ 同步进度**。`
+      `> 🚀 **检测到代码已 \`git push\`**（\`${pushInfo.command}\`）：建议顺手同步进度到 Pinboard，或在右侧 **Pinboard → ☁️ 同步云文档** 勾选「本次改动 / 发布流程」一键沉淀为专题云文档。`
     );
   }
 } else if (eventName === "PreInvocation") {
@@ -146,7 +240,7 @@ if (eventName === "PostToolUse") {
 
     if (conv.turnsSinceSync > 0 && conv.turnsSinceSync % TURN_THRESHOLD === 0) {
       output = makeUserMarkdownResult(
-        `> 💡 **本会话已连续推进 ${conv.turnsSinceSync} 轮未同步上下文**：为避免对话过长或额度不足丢失进展，建议现在同步一次进度到项目公告 \`.md\`（回复「**同步进度**」或点击右侧面板 **⚡ 同步进度**）。`
+        `> 💡 **本会话已连续推进 ${conv.turnsSinceSync} 轮未同步上下文**：建议点击右侧 **Pinboard → ⚡ 同步进度** 落盘，或在 **☁️ 同步云文档** 中勾选需要沉淀的专题。`
       );
     }
   }

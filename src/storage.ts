@@ -73,6 +73,15 @@ export interface ActiveSessionHint {
   updatedAt?: number;
 }
 
+export interface CloudSuggestion {
+  id: string;
+  kind: "deploy" | "feature" | "troubleshoot" | "custom";
+  title: string;
+  docStyle: string;
+  evidence: string;
+  updatedAt?: number;
+}
+
 export interface ResolvedBoardResult {
   board: Board | null;
   matchedBoardId: string | null;
@@ -885,6 +894,29 @@ export class BoardStorage {
     }
   }
 
+  readSessionSuggestions(conversationId?: string): CloudSuggestion[] {
+    if (!conversationId || !conversationId.trim()) return [];
+    try {
+      const filePath = path.join(this.dataDir, ".session-suggestions.json");
+      if (!fs.existsSync(filePath)) return [];
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      const list = parsed?.conversations?.[conversationId.trim()];
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter((x) => x && typeof x === "object" && typeof x.title === "string")
+        .map((x) => ({
+          id: String(x.id || x.title),
+          kind: x.kind === "deploy" || x.kind === "feature" || x.kind === "troubleshoot" ? x.kind : "custom",
+          title: String(x.title),
+          docStyle: String(x.docStyle || "专题文档"),
+          evidence: String(x.evidence || ""),
+          updatedAt: typeof x.updatedAt === "number" ? x.updatedAt : undefined,
+        }));
+    } catch {
+      return [];
+    }
+  }
+
   getRevision(): string {
     const files = this.getMarkdownFiles().sort();
     const hash = crypto.createHash("sha1");
@@ -896,14 +928,16 @@ export class BoardStorage {
         // Ignore concurrent delete
       }
     }
-    try {
-      const sessionFile = path.join(this.dataDir, ".active-session.json");
-      if (fs.existsSync(sessionFile)) {
-        const stat = fs.statSync(sessionFile);
-        hash.update(`.active-session.json:${stat.mtimeMs}:${stat.size}|`);
+    for (const metaFile of [".active-session.json", ".session-suggestions.json"]) {
+      try {
+        const full = path.join(this.dataDir, metaFile);
+        if (fs.existsSync(full)) {
+          const stat = fs.statSync(full);
+          hash.update(`${metaFile}:${stat.mtimeMs}:${stat.size}|`);
+        }
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
     }
     return hash.digest("hex").slice(0, 16);
   }
@@ -1417,6 +1451,26 @@ export class BoardStorage {
       workspaces: target.workspaces.filter((w) => w !== norm),
       projects: target.projects,
       content: target.content,
+    });
+  }
+
+  addDoc(boardId: string, doc: DocLink): Board | null {
+    const target = this.getBoard(boardId);
+    if (!target) return null;
+    const nextDocs = normalizeDocs([...target.docs, doc]);
+    let nextContent = upsertDocsInsidePinned(target.content, nextDocs);
+    nextContent = ensureHandoffFooter(nextContent);
+    return this.saveBoard({
+      id: target.id,
+      title: target.title,
+      tags: target.tags,
+      pinned: target.pinned,
+      conversations: target.conversations,
+      workspaces: target.workspaces,
+      projects: target.projects,
+      docs: nextDocs,
+      cloudDoc: target.cloudDoc,
+      content: nextContent,
     });
   }
 

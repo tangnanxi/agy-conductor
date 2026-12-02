@@ -157,7 +157,16 @@ function extractUrl(text: string): string | undefined {
   return m ? m[0].replace(/[.,;!?]+$/, "") : undefined;
 }
 
-function syncWithLarkDoc(board: Board, targetDoc?: string): CloudSyncResult {
+interface CloudSyncPayload {
+  id: string;
+  title: string;
+  content: string;
+  existingDoc?: string;
+  prevDocId?: string;
+  prevDocUrl?: string;
+}
+
+function syncWithLarkDoc(payload: CloudSyncPayload): CloudSyncResult {
   const larkBin = findBinary("lark-cli");
   if (!larkBin) {
     return {
@@ -167,8 +176,8 @@ function syncWithLarkDoc(board: Board, targetDoc?: string): CloudSyncResult {
     };
   }
 
-  const existingDoc = targetDoc?.trim() || board.cloudDoc?.docUrl || board.cloudDoc?.docId;
-  const markdownBody = board.content.trim() || `# ${board.title}`;
+  const existingDoc = payload.existingDoc?.trim();
+  const markdownBody = payload.content.trim() || `# ${payload.title}`;
   const env = getAugmentedEnv();
 
   try {
@@ -197,11 +206,11 @@ function syncWithLarkDoc(board: Board, targetDoc?: string): CloudSyncResult {
         | undefined;
       const docId =
         (typeof docObj?.document_id === "string" && docObj.document_id) ||
-        board.cloudDoc?.docId ||
+        payload.prevDocId ||
         existingDoc;
       const docUrl =
         (typeof docObj?.url === "string" && docObj.url) ||
-        board.cloudDoc?.docUrl ||
+        payload.prevDocUrl ||
         (/^https?:\/\//i.test(existingDoc) ? existingDoc : extractUrl(stdout));
 
       return {
@@ -222,7 +231,7 @@ function syncWithLarkDoc(board: Board, targetDoc?: string): CloudSyncResult {
           "--doc-format",
           "markdown",
           "--title",
-          board.title,
+          payload.title,
           "--content",
           markdownBody,
         ],
@@ -265,10 +274,9 @@ function syncWithLarkDoc(board: Board, targetDoc?: string): CloudSyncResult {
 function syncWithCustomProvider(
   providerId: string,
   spec: CustomProviderConfig,
-  board: Board,
-  targetDoc?: string
+  payload: CloudSyncPayload
 ): CloudSyncResult {
-  const existingDocId = targetDoc?.trim() || board.cloudDoc?.docId || board.cloudDoc?.docUrl || "";
+  const existingDocId = payload.existingDoc?.trim() || "";
   const template = existingDocId && spec.updateCmd ? spec.updateCmd : spec.createCmd || spec.updateCmd;
   if (!template) {
     return {
@@ -278,16 +286,16 @@ function syncWithCustomProvider(
     };
   }
 
-  const tmpFile = path.join(os.tmpdir(), `pinboard-sync-${board.id}-${Date.now()}.md`);
-  fs.writeFileSync(tmpFile, board.content, "utf8");
+  const tmpFile = path.join(os.tmpdir(), `pinboard-sync-${payload.id}-${Date.now()}.md`);
+  fs.writeFileSync(tmpFile, payload.content, "utf8");
 
   try {
     const cmd = template
-      .replace(/\{\{title\}\}/g, shellQuote(board.title))
+      .replace(/\{\{title\}\}/g, shellQuote(payload.title))
       .replace(/\{\{file\}\}/g, shellQuote(tmpFile))
       .replace(/\{\{docId\}\}/g, shellQuote(existingDocId))
-      .replace(/\{\{docUrl\}\}/g, shellQuote(board.cloudDoc?.docUrl || existingDocId))
-      .replace(/\{\{boardId\}\}/g, shellQuote(board.id));
+      .replace(/\{\{docUrl\}\}/g, shellQuote(payload.prevDocUrl || existingDocId))
+      .replace(/\{\{boardId\}\}/g, shellQuote(payload.id));
 
     const stdout = execSync(cmd, {
       env: getAugmentedEnv(),
@@ -301,7 +309,7 @@ function syncWithCustomProvider(
       (typeof parsed?.docUrl === "string" && parsed.docUrl) ||
       (typeof parsed?.url === "string" && parsed.url) ||
       extractUrl(stdout) ||
-      board.cloudDoc?.docUrl;
+      payload.prevDocUrl;
     const docId =
       (typeof parsed?.docId === "string" && parsed.docId) ||
       (typeof parsed?.document_id === "string" && parsed.document_id) ||
@@ -336,19 +344,37 @@ function syncWithCustomProvider(
 export function syncBoardToCloud(
   dataDir: string,
   board: Board,
-  opts: { provider?: string; docUrlOrId?: string } = {}
+  opts: {
+    provider?: string;
+    docUrlOrId?: string;
+    mode?: "board" | "topic";
+    customTitle?: string;
+    customContent?: string;
+  } = {}
 ): CloudSyncResult {
   const cfg = loadProvidersConfig(dataDir);
   const providers = listCloudProviders(dataDir);
+  const isTopic = opts.mode === "topic";
   const chosenId =
     opts.provider?.trim() ||
-    board.cloudDoc?.provider ||
+    (!isTopic ? board.cloudDoc?.provider : undefined) ||
     cfg.defaultProvider ||
     providers.find((p) => p.available)?.id ||
     "lark-doc";
 
+  const payload: CloudSyncPayload = {
+    id: board.id,
+    title: opts.customTitle?.trim() || board.title,
+    content: opts.customContent?.trim() || board.content,
+    existingDoc: isTopic
+      ? opts.docUrlOrId?.trim() || undefined
+      : opts.docUrlOrId?.trim() || board.cloudDoc?.docUrl || board.cloudDoc?.docId,
+    prevDocId: isTopic ? undefined : board.cloudDoc?.docId,
+    prevDocUrl: isTopic ? undefined : board.cloudDoc?.docUrl,
+  };
+
   if (chosenId === "lark-doc") {
-    return syncWithLarkDoc(board, opts.docUrlOrId);
+    return syncWithLarkDoc(payload);
   }
 
   const customSpec = cfg.providers?.[chosenId];
@@ -360,7 +386,7 @@ export function syncBoardToCloud(
     };
   }
 
-  return syncWithCustomProvider(chosenId, customSpec, board, opts.docUrlOrId);
+  return syncWithCustomProvider(chosenId, customSpec, payload);
 }
 
 export function makeCloudDocBinding(res: CloudSyncResult, prev?: CloudDocBinding): CloudDocBinding {
