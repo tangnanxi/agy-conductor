@@ -597,6 +597,20 @@ function appendNoteInsidePinned(content: string, note: string): string {
 
   const existingPinned = getSectionBody(content, SECTION_PINNED);
   if (existingPinned !== null) {
+    // Deduplicate lines that already exist in the pinned section
+    const existingLines = new Set(
+      existingPinned
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+    );
+    const dedupedNote = trimmedNote
+      .split("\n")
+      .filter((l) => !l.trim() || !existingLines.has(l.trim()))
+      .join("\n")
+      .trim();
+    if (!dedupedNote) return content;
+
     let firstSubStart = -1;
     for (const sub of [SUBSECTION_PROJECTS, SUBSECTION_DOCS]) {
       const r = findSubsectionRange(existingPinned, sub);
@@ -609,10 +623,10 @@ function appendNoteInsidePinned(content: string, note: string): string {
       const lines = existingPinned.split("\n");
       const before = lines.slice(0, firstSubStart).join("\n").trimEnd();
       const subAndAfter = lines.slice(firstSubStart).join("\n").trimStart();
-      const withNote = before ? `${before}\n${trimmedNote}` : trimmedNote;
+      const withNote = before ? `${before}\n${dedupedNote}` : dedupedNote;
       mergedPinned = `${withNote}\n\n${subAndAfter}`;
     } else {
-      mergedPinned = existingPinned ? `${existingPinned}\n${trimmedNote}` : trimmedNote;
+      mergedPinned = existingPinned ? `${existingPinned}\n${dedupedNote}` : dedupedNote;
     }
     return upsertMarkdownSection(content, SECTION_PINNED, mergedPinned, [
       SECTION_PROGRESS,
@@ -1188,7 +1202,14 @@ export class BoardStorage {
         : null;
 
     if (!target) {
-      const title = input.title?.trim() || input.boardId?.trim() || "未命名上下文频道";
+      const wsFallback = input.workspace ? path.basename(normalizeWorkspacePath(input.workspace)) : "";
+      const title =
+        input.title?.trim() ||
+        input.conversationTitle?.trim() ||
+        input.goal?.trim().slice(0, 28) ||
+        wsFallback ||
+        input.boardId?.trim() ||
+        "新项目公告";
       target = this.saveBoard({
         id: input.boardId,
         title,

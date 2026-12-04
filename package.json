@@ -1,14 +1,18 @@
 {
   "name": "project-board-mcp",
-  "version": "1.2.0",
-  "description": "Feishu-style project announcement board & cross-AI context sync MCP App for Antigravity and Codex",
+  "version": "1.3.0",
+  "description": "Pinboard: Feishu-style cross-AI project board, context sync (.md), Codex delegation, and pluggable cloud doc sync MCP App",
   "type": "module",
   "bin": {
-    "project-board": "dist/cli.mjs"
+    "project-board": "dist/cli.mjs",
+    "pinboard": "dist/cli.mjs"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "start": "node dist/server.mjs"
+    "start": "node dist/server.mjs",
+    "setup": "npm run build && node scripts/install.mjs --target all",
+    "setup:antigravity": "npm run build && node scripts/install.mjs --target antigravity",
+    "setup:codex": "npm run build && node scripts/install.mjs --target codex"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.0",

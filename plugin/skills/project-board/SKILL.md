@@ -21,7 +21,7 @@ description: 管理类似飞书群公告的项目信息板与跨 AI / 跨会话�
 ### 2. 自动化流程完成后自动记录
 每当完成一项自动化流程（如构建发布、脚本批处理、跨仓同步、提 MR/PR、自动化测试/部署等）：
 - 主动调用 `log_workflow_event`，用精简的一句话记录 `flow`（流程名）与 `result`（核心产出），传入 `source` 与 `project`。
-- 外部脚本或 Hook 也可直接调用 `node /Users/tangnanxi/Desktop/project-board-mcp/dist/cli.mjs log --board <id> --flow "<流程名>" --result "<结果>"`。
+- 外部脚本或 Hook 也可直接调用 `pinboard log --board <id> --flow "<流程名>" --result "<结果>"`（或 `node <repo>/dist/cli.mjs log ...`）。
 
 ### 3. 跨项目手动关联到同一个上下文频道
 当用户希望将多个项目挂到同一个频道（记录本机路径、GitLab 链接与说明）时：
@@ -31,3 +31,11 @@ description: 管理类似飞书群公告的项目信息板与跨 AI / 跨会话�
 当用户直接发来一个 `~/.project-boards/<id>.md` 路径时：
 - 先读取该 `.md` 文件对齐全部提炼上下文（项目公告、关联项目、当前进度、流程记录）。
 - 顺手调用 `bind_project_board({ boardId, conversationId, workspace })` 将当前新会话绑定到该频道，确保后续进度与流程记录无缝回写到同一份 `.md`。
+
+### 5. 指挥 Codex 执行 + Antigravity 强制审核验收（禁止纯 Codex 闭环）
+当用户说“让 Codex 去改 / 派给 Codex / 叫 Codex review / 交给 Codex 跑测试”时：
+- **派活**：调用 `delegate_to_codex`，传入清晰精简的 `task`、`boardId`（或当前 `conversationId`）、`workspace`、`sandbox`（改代码用 `workspace-write`，纯 Review 用 `read-only`）以及并行隔离时传 `useWorktree: true`。
+- **强制审核闭环（CRITICAL）**：`delegate_to_codex` 返回的状态只是 `⏳ 待审核`，**严禁直接把 Codex 的摘要当成最终完成结果转述给用户**！主 Agent（Antigravity）必须完成以下 3 步验收：
+  1. **审 Diff**：查看返回的变更文件清单与关键改动（必要时读改过的文件或 `git diff`），确认没有越界改动、安全隐患或风格偏差。
+  2. **亲测验证**：亲自执行构建/测试或核对关键输出。
+  3. **定夺放行**：审核通过后再调用 `sync_context_progress` 盖章定稿并向用户汇报；若不通过，由 Antigravity 亲自微调修复或明确指出问题打回给 Codex 重做。

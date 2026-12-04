@@ -290,12 +290,17 @@ function syncWithCustomProvider(
   fs.writeFileSync(tmpFile, payload.content, "utf8");
 
   try {
-    const cmd = template
-      .replace(/\{\{title\}\}/g, shellQuote(payload.title))
-      .replace(/\{\{file\}\}/g, shellQuote(tmpFile))
-      .replace(/\{\{docId\}\}/g, shellQuote(existingDocId))
-      .replace(/\{\{docUrl\}\}/g, shellQuote(payload.prevDocUrl || existingDocId))
-      .replace(/\{\{boardId\}\}/g, shellQuote(payload.id));
+    const placeholders: Record<string, string> = {
+      title: payload.title,
+      file: tmpFile,
+      docId: existingDocId,
+      docUrl: payload.prevDocUrl || existingDocId,
+      boardId: payload.id,
+    };
+    const cmd = template.replace(
+      /\{\{(title|file|docId|docUrl|boardId)\}\}/g,
+      (_match, key: string) => shellQuote(placeholders[key] ?? "")
+    );
 
     const stdout = execSync(cmd, {
       env: getAugmentedEnv(),

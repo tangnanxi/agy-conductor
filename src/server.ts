@@ -12,6 +12,7 @@ import {
   providersConfigPath,
   syncBoardToCloud,
 } from "./cloud-sync.js";
+import { delegateToCodex } from "./codex-delegate.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = "ui://project-board/app.html";
@@ -637,6 +638,107 @@ server.registerTool(
       structuredContent: {
         ...snapshot,
         cloudSyncResult: res,
+      },
+    };
+  }
+);
+
+server.registerTool(
+  "delegate_to_codex",
+  {
+    title: "委派任务给本地 Codex CLI 自动执行并回写 Pinboard",
+    description:
+      "由主 Agent（如 Antigravity）指挥本地 Codex CLI 非交互执行编码、重构、排查或 Code Review 任务。Pinboard 会自动从磁盘读取当前频道 .md 上下文喂给 Codex（节省主会话 Token），执行完毕后自动把精简摘要写入「⚙️ 自动化流程记录」，完整终端日志单独保存到 ~/.project-boards/.runs/。",
+    inputSchema: {
+      task: z.string().describe("要交给 Codex 执行的具体任务指令（越清晰越好）"),
+      boardId: z.string().optional().describe("目标频道 ID 或标题关键词（不传时按当前对话/目录自动匹配）"),
+      workspace: z.string().optional().describe("Codex 执行的目标项目本机绝对路径（不传时默认取频道关联的第一个目录）"),
+      sandbox: z
+        .enum(["read-only", "workspace-write", "danger-full-access"])
+        .optional()
+        .describe("Codex 沙盒权限：默认 workspace-write（可改代码）；纯 Code Review/排查建议用 read-only"),
+      model: z.string().optional().describe("可选：覆盖 Codex 默认模型"),
+      useWorktree: z.boolean().optional().describe("可选：为 true 时启用 codex exec --worktree 独立工作树隔离（适合并行多任务）"),
+      timeoutSec: z.number().int().min(30).max(900).optional().describe("超时秒数，默认 300 秒"),
+      dryRun: z.boolean().optional().describe("为 true 时仅探测本机 codex 并预览将执行的命令，不实际运行"),
+      conversationId: z.string().optional().describe("当前对话 ID"),
+      conversationTitle: z.string().optional().describe("当前对话标题"),
+    },
+    _meta: UI_RESULT_META,
+  },
+  async ({ task, boardId, workspace, sandbox, model, useWorktree, timeoutSec, dryRun, conversationId, conversationTitle }) => {
+    const resolved = storage.resolveBoard({ boardId, conversationId, workspace });
+    const target =
+      resolved.matchedBy === "boardId" ||
+      resolved.matchedBy === "conversation" ||
+      resolved.matchedBy === "workspace"
+        ? resolved.board
+        : null;
+
+    const result = await delegateToCodex(storage.dataDir, target, {
+      task,
+      workspace,
+      sandbox,
+      model,
+      useWorktree,
+      timeoutSec,
+      dryRun,
+    });
+
+    let updatedBoard = target;
+    if (!dryRun && target) {
+      const compactFirstLine = result.summary
+        .split("\n")
+        .map((l) => l.replace(/^[-*#\s]+/, "").trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join("；")
+        .slice(0, 180);
+      const statusPrefix = result.ok ? "⏳ 待审核" : "⚠️ 失败";
+      updatedBoard = storage.logWorkflowEvent({
+        boardId: target.id,
+        conversationId,
+        conversationTitle,
+        workspace: result.workspace,
+        flow: `Codex 委派：${task.trim().slice(0, 40)}`,
+        result: `${statusPrefix} (${Math.round(result.durationMs / 1000)}s) ${compactFirstLine || "执行完成"}`,
+        source: "Codex",
+        project: path.basename(result.workspace),
+      });
+    }
+
+    const snapshot = buildSnapshot({
+      boardId: updatedBoard?.id,
+      conversationId,
+      conversationTitle,
+      workspace: result.workspace,
+    });
+
+    const textLines = [
+      `${result.ok ? "⏳" : "❌"} Codex 执行${result.ok ? "完毕（待主 Agent 审核验收）" : "失败"}（耗时 ${Math.round(
+        result.durationMs / 1000
+      )}s，目录：${result.workspace}，sandbox：${result.sandbox}${useWorktree ? "，worktree 隔离" : ""}）`,
+      updatedBoard ? `已记录待审状态到频道「${updatedBoard.title}」：${updatedBoard.filePath}` : "",
+      result.logPath ? `完整执行日志：${result.logPath}` : "",
+      result.dryRunCommand ? `预览命令：${result.dryRunCommand}` : "",
+      result.changedFiles && result.changedFiles.length > 0
+        ? `\n### 变更文件清单 (git status)\n${result.changedFiles.map((f) => `- ${f}`).join("\n")}`
+        : "",
+      result.diffStat ? `\n### Diff 统计\n\`\`\`\n${result.diffStat}\n\`\`\`` : "",
+      ``,
+      `### Codex 执行摘要`,
+      result.summary,
+      result.reviewRequired
+        ? `\n> ⚠️ **主 Agent 必做验收**：请先核查上述改动文件/Diff 并亲自跑一遍构建或验证，确认无误后再定稿并向用户汇报。`
+        : "",
+    ].filter((l, idx, arr) => l !== "" || (idx > 0 && arr[idx - 1] !== ""));
+
+    return {
+      isError: !result.ok,
+      content: [{ type: "text", text: textLines.join("\n") }],
+      structuredContent: {
+        ...snapshot,
+        codexDelegation: result,
       },
     };
   }

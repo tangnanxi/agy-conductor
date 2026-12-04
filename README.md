@@ -19,7 +19,19 @@
 - `log_workflow_event`（自动触发）：向 `⚙️ 自动化流程记录` 追加精简执行摘要并自动裁剪。
 - `link_project_to_board`（跨项目关联）：将项目的本机路径、GitLab 链接与说明挂到指定频道。
 
-- `sync_to_cloud_doc`（云文档同步）：将当前频道同步到飞书云文档（自动探测 `lark-cli`）或 `.sync-providers.json` 中配置的任意自定义文档 CLI。
+- `sync_to_cloud_doc`（云文档同步）：将当前频道（`mode: "board"`）或自主勾选的专题（`mode: "topic"`）同步到飞书云文档（自动探测 `lark-cli`）或 `.sync-providers.json` 中配置的任意自定义文档 CLI，专题云文档会自动归档到 `### 📚 参考文档`。
+- `delegate_to_codex`（主从编排 + 强制审核）：由主 Agent（如 Antigravity）指挥本地 `codex exec` 非交互执行重活（支持 `--worktree` 隔离、自动读 `.md` 上下文、独立落盘日志省主会话 Token），跑完返回 `git status` / `git diff --stat` 与精简摘要，标注 `⏳ 待审核` 交由主 Agent 验收放行。
+
+## 一键跨平台安装（Antigravity / Codex / Claude Code / Cursor）
+
+```bash
+npm install
+npm run setup
+# 或按需指定目标平台：
+# node scripts/install.mjs --target antigravity,codex
+```
+
+安装脚本会自动探测本机 `node` 绝对路径与仓库路径，生成并部署各平台适配配置，所有工具共享同一份 `~/.project-boards/` 目录实时同步。
 
 ## 可插拔云文档同步（通用能力）
 

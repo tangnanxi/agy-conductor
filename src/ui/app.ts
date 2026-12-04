@@ -106,6 +106,7 @@ let syncInFlight = false;
 let autoSaveTimer: number | undefined;
 let autoSaveStatus = "";
 
+const sideNavEl = document.getElementById("sideNav")!;
 const topbarEl = document.getElementById("topbar")!;
 const switcherPopoverEl = document.getElementById("switcherPopover")!;
 const contextBannerEl = document.getElementById("contextBanner")!;
@@ -279,11 +280,34 @@ function maybeAppendCopyChip(rawLine: string, renderedHtml: string): string {
   return `${renderedHtml}<button class="copy-chip" data-copy="${escapeHtml(copyVal)}" title="复制">复制</button>`;
 }
 
+function renderKeyValueRow(rawLine: string): string | null {
+  // Skip empty placeholder stubs like "项目PID:" or "预发: "
+  if (/^[^:：]{1,20}[:：]\s*$/.test(rawLine)) {
+    return "";
+  }
+  const match = rawLine.match(/^([^:：]{1,20})[:：]\s*(.+)$/);
+  if (!match) return null;
+  const key = match[1].trim();
+  const val = match[2].trim();
+  if (!val) return "";
+  const mdLinkMatch = val.match(/^\[[^\]]+\]\((https?:\/\/[^\s)]+)\)$/);
+  const copyVal = mdLinkMatch ? mdLinkMatch[1] : val.replace(/^`|`$/g, "");
+  const copyBtn =
+    val.length <= 300
+      ? `<button class="copy-chip" data-copy="${escapeHtml(copyVal)}" title="复制">复制</button>`
+      : "";
+  return `<div class="kv-row"><span class="kv-key">${escapeHtml(key)}</span><span class="kv-val">${renderInlineMarkdown(
+    val
+  )}${copyBtn}</span></div>`;
+}
+
 function renderMarkdown(md: string): string {
   const lines = md.replace(/\r\n/g, "\n").split("\n");
   const out: string[] = [];
   let inList = false;
   let inCode = false;
+  let inProjectsSub = false;
+  let inProjectCard = false;
   let codeLines: string[] = [];
 
   const closeList = () => {
@@ -293,9 +317,25 @@ function renderMarkdown(md: string): string {
     }
   };
 
+  const closeProjectCard = () => {
+    if (inProjectCard) {
+      out.push("</div>");
+      inProjectCard = false;
+    }
+  };
+
+  const closeProjectsSection = () => {
+    closeProjectCard();
+    if (inProjectsSub) {
+      out.push("</div>");
+      inProjectsSub = false;
+    }
+  };
+
   for (const rawLine of lines) {
     if (rawLine.trim().startsWith("```")) {
       closeList();
+      closeProjectsSection();
       if (!inCode) {
         inCode = true;
         codeLines = [];
@@ -314,11 +354,13 @@ function renderMarkdown(md: string): string {
     const trimmed = rawLine.trim();
     if (!trimmed) {
       closeList();
+      closeProjectCard();
       continue;
     }
 
     if (/^---+$/.test(trimmed) || /^\*\*\*+$/.test(trimmed)) {
       closeList();
+      closeProjectsSection();
       out.push("<hr />");
       continue;
     }
@@ -326,19 +368,54 @@ function renderMarkdown(md: string): string {
     const heading = trimmed.match(/^(#{1,3})\s+(.+)$/);
     if (heading) {
       closeList();
+      closeProjectsSection();
       const level = heading[1].length;
-      out.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+      const headingText = heading[2].trim();
+      out.push(`<h${level}>${renderInlineMarkdown(headingText)}</h${level}>`);
+      if (level === 3 && headingText.includes("关联项目")) {
+        inProjectsSub = true;
+        out.push('<div class="project-cards">');
+      }
       continue;
+    }
+
+    if (inProjectsSub) {
+      const projHead = trimmed.match(/^\*\*([^*]+)\*\*(?:[（(](.+)[）)])?$/);
+      if (projHead) {
+        closeProjectCard();
+        inProjectCard = true;
+        const name = projHead[1].trim();
+        const note = projHead[2]?.trim() || "";
+        out.push(
+          `<div class="project-card"><div class="project-card-head"><span class="project-card-name">${escapeHtml(
+            name
+          )}</span>${note ? `<span class="project-card-note">${escapeHtml(note)}</span>` : ""}</div>`
+        );
+        continue;
+      }
+      const kvHtml = renderKeyValueRow(trimmed);
+      if (kvHtml !== null) {
+        if (kvHtml) {
+          if (!inProjectCard) {
+            inProjectCard = true;
+            out.push('<div class="project-card">');
+          }
+          out.push(kvHtml);
+        }
+        continue;
+      }
     }
 
     if (trimmed.startsWith("> ")) {
       closeList();
+      closeProjectsSection();
       out.push(`<blockquote>${renderInlineMarkdown(trimmed.slice(2))}</blockquote>`);
       continue;
     }
 
     const listMatch = rawLine.match(/^(\s*)[-*]\s+(.+)$/);
     if (listMatch) {
+      closeProjectsSection();
       if (!inList) {
         out.push("<ul>");
         inList = true;
@@ -359,10 +436,16 @@ function renderMarkdown(md: string): string {
     }
 
     closeList();
+    const kvHtml = renderKeyValueRow(trimmed);
+    if (kvHtml !== null) {
+      if (kvHtml) out.push(kvHtml);
+      continue;
+    }
     out.push(`<p>${maybeAppendCopyChip(trimmed, renderInlineMarkdown(trimmed))}</p>`);
   }
 
   closeList();
+  closeProjectsSection();
   if (inCode) {
     out.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
   }
@@ -387,6 +470,67 @@ function getFilteredBoards(): BoardMeta[] {
       ) ||
       b.preview.toLowerCase().includes(q)
   );
+}
+
+function renderSideNav() {
+  const boards = getFilteredBoards();
+  const listHtml =
+    boards.length === 0
+      ? `<div style="padding:18px 8px;text-align:center;color:var(--text-tertiary);font-size:12px">无匹配公告</div>`
+      : boards
+          .map((b) => {
+            const isActive = !isCreating && state.activeBoard?.id === b.id;
+            const isBoundHere = Boolean(
+              canSendMessage && (boardMatchesCurrentConversation(b) || boardMatchesCurrentWorkspace(b))
+            );
+            const hasConv = b.conversations.length > 0;
+            const convText = hasConv
+              ? `💬 ${b.conversations.map(shortConvLabel).join("、")}`
+              : b.workspaces.length > 0
+              ? `📁 ${b.workspaces.map(shortWorkspaceName).join("、")} · 未关联会话`
+              : "未关联会话";
+            return `
+              <button class="side-nav-item${isActive ? " active" : ""}" data-sidenav-board="${escapeHtml(b.id)}">
+                <div class="side-nav-title">
+                  ${isBoundHere ? `<span class="bound-dot active"></span>` : ""}
+                  ${b.pinned ? "📌 " : ""}${escapeHtml(b.title)}
+                </div>
+                <div class="side-nav-conv${hasConv ? "" : " unbound"}" title="${escapeHtml(convText)}">${escapeHtml(
+              convText
+            )}</div>
+              </button>`;
+          })
+          .join("");
+
+  const activeSearch = document.activeElement?.id === "sideNavSearch";
+  sideNavEl.innerHTML = `
+    <div class="side-nav-header">
+      <input id="sideNavSearch" class="switcher-search" placeholder="搜索公告或关联会话..." value="${escapeHtml(
+        searchQuery
+      )}" />
+      <button id="sideNavNewBtn" class="tool-icon-btn" title="新建公告">＋</button>
+    </div>
+    <div class="side-nav-list">${listHtml}</div>
+  `;
+
+  const searchEl = document.getElementById("sideNavSearch") as HTMLInputElement | null;
+  if (activeSearch && searchEl) {
+    searchEl.focus();
+    searchEl.setSelectionRange(searchEl.value.length, searchEl.value.length);
+  }
+  searchEl?.addEventListener("input", () => {
+    searchQuery = searchEl.value;
+    renderSideNav();
+  });
+
+  document.getElementById("sideNavNewBtn")?.addEventListener("click", startCreate);
+
+  sideNavEl.querySelectorAll<HTMLButtonElement>("[data-sidenav-board]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.sidenavBoard || "";
+      if (id) void selectBoard(id);
+    });
+  });
 }
 
 function renderTopbar() {
@@ -642,7 +786,8 @@ async function triggerBindCurrentConv(board: Board) {
 }
 
 function renderContextBanner() {
-  if (isEditing || isCreating || !state.activeBoard) {
+  // Never show "current conversation" banner in global full-page view (!canSendMessage)
+  if (!canSendMessage || isEditing || isCreating || !state.activeBoard) {
     contextBannerEl.classList.remove("visible");
     contextBannerEl.innerHTML = "";
     return;
@@ -747,16 +892,21 @@ function renderHeaderAndBody() {
 
   const convChips = board.conversations
     .map((c) => {
-      const isCurrent = Boolean(activeContext.conversationId && c.id === activeContext.conversationId);
+      const isCurrent = Boolean(canSendMessage && activeContext.conversationId && c.id === activeContext.conversationId);
       const copyTarget = c.title?.trim() || c.id;
-      return `<span class="chip${isCurrent ? " current" : ""}" title="${escapeHtml(c.id)}">
-        <span class="chip-text" data-copy-conv="${escapeHtml(copyTarget)}" style="cursor:pointer">${escapeHtml(
+      return `<span class="chip${isCurrent ? " current" : ""}" title="点击复制会话名 (${escapeHtml(c.id)})">
+        <span class="chip-text" data-copy-conv="${escapeHtml(copyTarget)}" style="cursor:pointer">💬 ${escapeHtml(
         shortConvLabel(c)
       )}${isCurrent ? " · 当前" : ""}</span>
         <button class="chip-btn" data-unbind-conv="${escapeHtml(c.id)}" title="解绑">×</button>
       </span>`;
     })
     .join("");
+
+  const inlineBindBtn =
+    canSendMessage && !boardMatchesCurrentConversation(board)
+      ? `<button id="inlineBindConvBtn" class="link-btn" style="font-size:11.5px">+ 绑定当前会话</button>`
+      : "";
 
   const wsChips = board.workspaces
     .map(
@@ -772,6 +922,12 @@ function renderHeaderAndBody() {
     .join("");
 
   boardHeaderEl.innerHTML = `
+    <div class="conv-strip">
+      <span class="conv-strip-label">关联会话:</span>
+      ${convChips || `<span style="color:var(--text-tertiary);font-size:11.5px">未关联任何会话</span>`}
+      ${inlineBindBtn}
+    </div>
+
     <div class="meta-strip">
       <div class="meta-strip-left">
         <span>${escapeHtml(formatRelativeTime(board.updatedAt))}</span>
@@ -793,10 +949,6 @@ function renderHeaderAndBody() {
 
     <div id="detailsPanel" class="details-panel${showDetails ? " open" : ""}">
       <div class="details-row">
-        <span class="details-label">对话</span>
-        ${convChips || `<span style="color:var(--text-tertiary)">未绑定</span>`}
-      </div>
-      <div class="details-row">
         <span class="details-label">目录</span>
         ${wsChips || `<span style="color:var(--text-tertiary)">未绑定</span>`}
       </div>
@@ -815,6 +967,10 @@ function renderHeaderAndBody() {
       <button id="copyHandoffBtn" class="action-btn" title="复制带 .md 路径的交接提示词，直接发给新会话或 Codex">复制交接</button>
     </div>
   `;
+
+  document.getElementById("inlineBindConvBtn")?.addEventListener("click", () => {
+    void triggerBindCurrentConv(board);
+  });
 
   document.getElementById("copyPathInlineBtn")?.addEventListener("click", () => {
     void copyText(board.filePath, "已复制本地 .md 路径");
@@ -1202,18 +1358,7 @@ function renderEditor() {
     (isCreating && activeContext.conversationTitle ? activeContext.conversationTitle : "未命名公告");
   const initContent =
     board?.content ||
-    `## 📌 项目公告
-项目PID: 
-git仓库: 
-本机路径: ${isCreating && activeContext.workspace ? `\`${activeContext.workspace}\`` : ""}
-需求文档: 
-预发: 
-线上: 
-
-## 🚦 当前任务进度
-- **当前目标**: 
-- **下一步**: 
-`;
+    `## 📌 项目公告\n${isCreating && activeContext.workspace ? `本机路径: \`${activeContext.workspace}\`\n` : ""}\n## 🚦 当前任务进度\n- **当前目标**: \n`;
 
   topbarEl.innerHTML = `
     <input id="editTitle" class="inline-title-input" placeholder="输入标题..." value="${escapeHtml(initTitle)}" />
@@ -1369,6 +1514,7 @@ function renderAll() {
   if (!isEditing && !isCreating) {
     boardHeaderEl.style.display = "";
   }
+  renderSideNav();
   renderTopbar();
   renderSwitcherPopover();
   renderHeaderAndBody();

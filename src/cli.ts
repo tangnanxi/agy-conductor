@@ -1,5 +1,6 @@
 import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
 import { listCloudProviders, makeCloudDocBinding, syncBoardToCloud } from "./cloud-sync.js";
+import { delegateToCodex, type CodexSandboxMode } from "./codex-delegate.js";
 
 function parseArgs(argv: string[]) {
   const positionals: string[] = [];
@@ -56,6 +57,7 @@ function printHelp() {
   project-board link --board <id> --name <项目名> [--path <本机路径>] [--git <GitLab链接>] [--notes <说明>]
   project-board sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>]
   project-board providers [--data-dir <dir>]
+  project-board delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--model <模型>] [--dry-run]
 `);
 }
 
@@ -174,6 +176,40 @@ if (cmd === "list") {
   }
   storage.setCloudDoc(resolved.board.id, makeCloudDocBinding(res, resolved.board.cloudDoc));
   console.log(res.docUrl || res.message);
+} else if (cmd === "delegate") {
+  const task = getStr(flags, "task");
+  if (!task) {
+    console.error("缺少必填参数：--task");
+    process.exit(1);
+  }
+  const boardId = getStr(flags, "board", "id");
+  const workspace = getStr(flags, "workspace", "cwd");
+  const resolved = storage.resolveBoard({ boardId, workspace });
+  const target =
+    resolved.matchedBy === "boardId" || resolved.matchedBy === "workspace" ? resolved.board : null;
+  const sandbox = (getStr(flags, "sandbox") as CodexSandboxMode | undefined) || "workspace-write";
+  const res = await delegateToCodex(storage.dataDir, target, {
+    task,
+    workspace,
+    sandbox,
+    model: getStr(flags, "model"),
+    dryRun: Boolean(flags["dry-run"] || flags.dryRun),
+  });
+  if (!res.ok) {
+    console.error(res.summary);
+    process.exit(1);
+  }
+  if (!flags["dry-run"] && !flags.dryRun && target) {
+    storage.logWorkflowEvent({
+      boardId: target.id,
+      workspace: res.workspace,
+      flow: `Codex 委派：${task.slice(0, 40)}`,
+      result: res.summary.split("\n")[0]?.slice(0, 180) || "执行完成",
+      source: "Codex",
+    });
+  }
+  console.log(res.summary);
+  if (res.logPath) console.log(`LOG: ${res.logPath}`);
 } else {
   console.error(`未知命令: ${cmd}`);
   printHelp();

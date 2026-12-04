@@ -1,0 +1,12 @@
+{
+  "name": "pinboard",
+  "owner": {
+    "name": "tangnanxi"
+  },
+  "plugins": [
+    {
+      "name": "pinboard",
+      "source": "./codex-plugin"
+    }
+  ]
+}

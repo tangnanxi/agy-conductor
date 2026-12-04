@@ -1,0 +1,37 @@
+{
+  "name": "pinboard",
+  "version": "1.3.0",
+  "description": "Cross-AI pinned project announcement board & context sync channel (.md handoff + pluggable cloud doc sync) for Antigravity and Codex.",
+  "author": {
+    "name": "tangnanxi"
+  },
+  "license": "MIT",
+  "keywords": [
+    "pinboard",
+    "context-sync",
+    "handoff",
+    "project-board",
+    "markdown",
+    "feishu"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Pinboard",
+    "shortDescription": "跨 AI / 跨会话项目公告板与上下文同步频道",
+    "longDescription": "Feishu-style pinned project board and cross-AI context sync channel shared between Antigravity and Codex via local Markdown files (~/.project-boards/) with pluggable cloud doc sync.",
+    "developerName": "tangnanxi",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "logo": "./assets/logo.svg",
+    "defaultPrompt": [
+      "打开 Pinboard 项目公告板",
+      "总结当前对话并同步进度到 Pinboard",
+      "把本次重要改动沉淀到云文档"
+    ],
+    "brandColor": "#3370FF"
+  }
+}

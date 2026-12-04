@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "pinboard": {
+      "command": "node",
+      "args": [
+        "../dist/server.mjs"
+      ]
+    }
+  }
+}
