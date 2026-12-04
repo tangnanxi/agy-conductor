@@ -1,11 +1,11 @@
 ---
 name: project-board
-description: 管理类似飞书群公告的项目信息板与跨 AI / 跨会话上下文同步频道（记录跨项目的本机路径、GitLab 链接、PID、文档、域名、当前任务进度与自动化流程记录），并支持输出本地 .md 路径供新会话（Antigravity / Codex 等）一键接力。当用户提到“打开项目公告”“本对话公告”“群公告”“绑定公告”“关联项目到频道”“同步当前进度”“保存上下文”“生成交接文档/md路径”“总结并转发”或发来 `~/.project-boards/*.md` 路径时激活。
+description: 使用 agy-conductor 管理类似飞书群公告的项目信息板与跨 AI / 跨会话上下文同步频道（记录跨项目的本机路径、GitLab 链接、PID、文档、域名、当前任务进度与自动化流程记录），并支持输出本地 .md 路径供新会话（Antigravity / Codex 等）一键接力。当用户提到“打开项目公告”“本对话公告”“群公告”“绑定公告”“关联项目到频道”“同步当前进度”“保存上下文”“生成交接文档/md路径”“总结并转发”或发来 `~/.project-boards/*.md` 路径时激活。
 ---
 
-# 项目公告板与跨会话上下文同步 (Project Board)
+# agy-conductor（Agent CLI 编排器与跨 AI 共享项目公告板）
 
-使用 `project-board` MCP 工具读写本地共享目录（`~/.project-boards/*.md`）中的项目公告/上下文频道。每个频道对应一个结构化、省 Token 的本地 `.md` 文件，包含置顶「📌 项目公告」「🔗 关联项目」「🚦 当前任务进度」「⚙️ 自动化流程记录」与「🔁 跨会话接力说明」。
+使用 agy-conductor 的 `project-board` MCP 工具读写本地共享目录（`~/.project-boards/*.md`）中的项目公告/上下文频道。每个频道对应一个结构化、省 Token 的本地 `.md` 文件，包含置顶「📌 项目公告」「🔗 关联项目」「🚦 当前任务进度」「⚙️ 自动化流程记录」与「🔁 跨会话接力说明」。
 
 ## 关键约定：始终传入当前对话与工作区上下文
 调用 `open_project_board`、`get_project_board`、`save_project_board`、`bind_project_board`、`sync_context_progress`、`log_workflow_event`、`link_project_to_board` 时，**务必传入当前对话的 `conversationId`**（即系统上下文中的 Conversation ID），如果当前有活动工作区目录，同时传入 `workspace` 绝对路径。

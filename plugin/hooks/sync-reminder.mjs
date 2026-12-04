@@ -229,7 +229,7 @@ if (eventName === "PostToolUse") {
     conv.pendingPush = null;
     saveState(state);
     output = makeUserMarkdownResult(
-      `> 🚀 **检测到代码已 \`git push\`**（\`${pushInfo.command}\`）：建议顺手同步进度到 Pinboard，或在右侧 **Pinboard → ☁️ 同步云文档** 勾选「本次改动 / 发布流程」一键沉淀为专题云文档。`
+      `> 🚀 **检测到代码已 \`git push\`**（\`${pushInfo.command}\`）：建议顺手同步进度到 agy-conductor，或在右侧 **agy-conductor → ☁️ 同步云文档** 勾选「本次改动 / 发布流程」一键沉淀为专题云文档。`
     );
   }
 } else if (eventName === "PreInvocation") {
@@ -240,7 +240,7 @@ if (eventName === "PostToolUse") {
 
     if (conv.turnsSinceSync > 0 && conv.turnsSinceSync % TURN_THRESHOLD === 0) {
       output = makeUserMarkdownResult(
-        `> 💡 **本会话已连续推进 ${conv.turnsSinceSync} 轮未同步上下文**：建议点击右侧 **Pinboard → ⚡ 同步进度** 落盘，或在 **☁️ 同步云文档** 中勾选需要沉淀的专题。`
+        `> 💡 **本会话已连续推进 ${conv.turnsSinceSync} 轮未同步上下文**：建议点击右侧 **agy-conductor → ⚡ 同步进度** 落盘，或在 **☁️ 同步云文档** 中勾选需要沉淀的专题。`
       );
     }
   }

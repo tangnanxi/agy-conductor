@@ -275,7 +275,7 @@ export async function delegateToCodex(
       }
 
       const fullLog = [
-        `=== Pinboard Codex Delegation (${runId}) ===`,
+        `=== agy-conductor Codex Delegation (${runId}) ===`,
         `Time: ${new Date().toISOString()}`,
         `Workspace: ${workspace}`,
         `Sandbox: ${sandbox}`,

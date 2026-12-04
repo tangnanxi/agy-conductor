@@ -1,25 +1,26 @@
 {
   "name": "pinboard",
   "version": "1.3.0",
-  "description": "Cross-AI pinned project announcement board & context sync channel (.md handoff + pluggable cloud doc sync) for Antigravity and Codex.",
+  "description": "agy-conductor: Orchestrate Codex and other Agent CLIs from Antigravity with shared Markdown project boards (.md handoff + worktree delegation + pluggable cloud doc sync).",
   "author": {
     "name": "tangnanxi"
   },
   "license": "MIT",
   "keywords": [
+    "agy-conductor",
+    "antigravity",
+    "codex",
+    "agent-orchestration",
     "pinboard",
     "context-sync",
-    "handoff",
-    "project-board",
-    "markdown",
-    "feishu"
+    "markdown"
   ],
   "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
-    "displayName": "Pinboard",
-    "shortDescription": "跨 AI / 跨会话项目公告板与上下文同步频道",
-    "longDescription": "Feishu-style pinned project board and cross-AI context sync channel shared between Antigravity and Codex via local Markdown files (~/.project-boards/) with pluggable cloud doc sync.",
+    "displayName": "agy-conductor",
+    "shortDescription": "Antigravity 指挥 Agent CLI 编排器 & 跨 AI 共享项目公告板",
+    "longDescription": "Orchestrate Codex and other Agent CLIs from Antigravity with shared local Markdown project boards (~/.project-boards/), worktree isolation, mandatory coordinator review gate, and pluggable cloud doc sync.",
     "developerName": "tangnanxi",
     "category": "Productivity",
     "capabilities": [
@@ -28,8 +29,8 @@
     ],
     "logo": "./assets/logo.svg",
     "defaultPrompt": [
-      "打开 Pinboard 项目公告板",
-      "总结当前对话并同步进度到 Pinboard",
+      "打开 agy-conductor 项目公告板",
+      "总结当前对话并同步进度到 agy-conductor",
       "把本次重要改动沉淀到云文档"
     ],
     "brandColor": "#3370FF"

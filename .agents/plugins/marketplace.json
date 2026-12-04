@@ -1,7 +1,7 @@
 {
   "name": "pinboard",
   "interface": {
-    "displayName": "Pinboard — Cross-AI Context Board"
+    "displayName": "agy-conductor — Antigravity Agent CLI Conductor"
   },
   "plugins": [
     {

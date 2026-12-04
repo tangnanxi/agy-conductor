@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Pinboard Multi-Platform Installer (inspired by cc-use-exp)
+ * agy-conductor Multi-Platform Installer (inspired by cc-use-exp)
  *
  * Single source of truth -> per-platform adapter generation -> target installation:
  *   - antigravity: ~/.gemini/config/plugins/project-board/
@@ -88,15 +88,15 @@ if (targets.includes("antigravity")) {
     JSON.stringify(
       {
         name: "project-board",
-        displayName: "Pinboard",
+        displayName: "agy-conductor",
         description:
-          "Cross-AI pinned project board & context sync channel (.md handoff, Codex delegation, pluggable cloud doc sync).",
+          "agy-conductor: Orchestrate Codex and other Agent CLIs from Antigravity with shared Markdown project boards (.md handoff, pluggable cloud doc sync).",
         version: "1.3.0",
         logo: "assets/logo.svg",
         suggestedPrompts: [
-          "打开 Pinboard 项目公告板",
-          "总结当前对话并同步进度到 Pinboard",
-          "让 Codex 去完成当前任务并自动回写 Pinboard",
+          "打开 agy-conductor 项目公告板",
+          "总结当前对话并同步进度到 agy-conductor",
+          "让 Codex 去完成当前任务并自动回写 agy-conductor",
         ],
       },
       null,
@@ -160,7 +160,7 @@ if (targets.includes("codex")) {
     if (next !== raw) {
       writeFileSafe(codexCfgPath, next);
     } else {
-      console.log(`✓ ${codexCfgPath} already has Pinboard marketplace & plugin configured`);
+      console.log(`✓ ${codexCfgPath} already has agy-conductor marketplace & plugin configured`);
     }
   } else {
     console.log(`ℹ ${codexCfgPath} not found (skipping Codex config.toml update)`);
@@ -171,10 +171,10 @@ if (targets.includes("codex")) {
 if (targets.includes("claude")) {
   console.log("\n=== Installing for Claude Code ===");
   const claudeCmd = `---
-description: Open, sync, or delegate tasks using Pinboard shared context (.md)
+description: Open, sync, or delegate tasks using agy-conductor shared context (.md)
 ---
 
-Use the Pinboard MCP tools (or \`${NODE_BIN} ${path.join(REPO_ROOT, "dist", "cli.mjs")}\`) to handle the user's request against \`${opts.dataDir}\`:
+Use the agy-conductor MCP tools (or \`${NODE_BIN} ${path.join(REPO_ROOT, "dist", "cli.mjs")}\`) to handle the user's request against \`${opts.dataDir}\`:
 
 User request: $ARGUMENTS
 
@@ -195,4 +195,4 @@ if (targets.includes("cursor")) {
   copyFileSafe(codexSkillPath, path.join(HOME, ".cursor", "skills", "pinboard", "SKILL.md"));
 }
 
-console.log(`\nDone! Shared Pinboard data directory: ${opts.dataDir}`);
+console.log(`\nDone! Shared agy-conductor data directory: ${opts.dataDir}`);

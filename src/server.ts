@@ -82,14 +82,14 @@ const PANE_META = {
   ui: { resourceUri: APP_URI },
   "com.google.antigravity/ui": {
     entrypoints: [
-      { type: "aux_pane", title: "Pinboard" },
-      { type: "global", title: "Pinboard" },
+      { type: "aux_pane", title: "agy-conductor" },
+      { type: "global", title: "agy-conductor" },
     ],
   },
   "openai/ui": {
     entrypoints: [
-      { type: "thread", title: "Pinboard" },
-      { type: "global", title: "Pinboard" },
+      { type: "thread", title: "agy-conductor" },
+      { type: "global", title: "agy-conductor" },
     ],
   },
 };
@@ -113,8 +113,8 @@ server.registerResource(
   "project-board-app",
   APP_URI,
   {
-    title: "Pinboard",
-    description: "类似飞书群公告的项目信息板（支持 Conversation/Workspace 绑定与 Antigravity/Codex 多端实时同步）",
+    title: "agy-conductor",
+    description: "Antigravity 指挥 Agent CLI 的编排器与跨 AI 共享项目公告板（支持 Conversation/Workspace 绑定与多端实时同步）",
     mimeType: "text/html;profile=mcp-app",
     _meta: {
       ui: {
@@ -646,9 +646,9 @@ server.registerTool(
 server.registerTool(
   "delegate_to_codex",
   {
-    title: "委派任务给本地 Codex CLI 自动执行并回写 Pinboard",
+    title: "委派任务给本地 Codex CLI 自动执行并回写 agy-conductor",
     description:
-      "由主 Agent（如 Antigravity）指挥本地 Codex CLI 非交互执行编码、重构、排查或 Code Review 任务。Pinboard 会自动从磁盘读取当前频道 .md 上下文喂给 Codex（节省主会话 Token），执行完毕后自动把精简摘要写入「⚙️ 自动化流程记录」，完整终端日志单独保存到 ~/.project-boards/.runs/。",
+      "由主 Agent（如 Antigravity）指挥本地 Codex CLI 非交互执行编码、重构、排查或 Code Review 任务。agy-conductor 会自动从磁盘读取当前频道 .md 上下文喂给 Codex（节省主会话 Token），执行完毕后自动把精简摘要写入「⚙️ 自动化流程记录」，完整终端日志单独保存到 ~/.project-boards/.runs/。",
     inputSchema: {
       task: z.string().describe("要交给 Codex 执行的具体任务指令（越清晰越好）"),
       boardId: z.string().optional().describe("目标频道 ID 或标题关键词（不传时按当前对话/目录自动匹配）"),

@@ -47,17 +47,18 @@ function getList(flags: Record<string, string | boolean>, ...keys: string[]): st
 }
 
 function printHelp() {
-  console.log(`project-board CLI - 跨 AI / 跨会话上下文频道工具
+  console.log(`agy-conductor CLI - Agent CLI 编排器与跨 AI 共享项目公告板
+兼容命令别名: project-board / pinboard
 
 用法:
-  project-board list [--data-dir <dir>]
-  project-board path [--board <id>] [--workspace <path>] [--prompt]
-  project-board log --flow <流程名> --result <结果> [--board <id>] [--workspace <path>] [--source <来源>] [--project <项目>]
-  project-board progress [--board <id>] [--workspace <path>] [--goal <目标>] [--summary <摘要>] [--completed "a;b"] [--in-progress "c"] [--blockers "d"] [--decisions "e"] [--next "f"] [--note <公告补充>] [--source <来源>]
-  project-board link --board <id> --name <项目名> [--path <本机路径>] [--git <GitLab链接>] [--notes <说明>]
-  project-board sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>]
-  project-board providers [--data-dir <dir>]
-  project-board delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--model <模型>] [--dry-run]
+  agy-conductor list [--data-dir <dir>]
+  agy-conductor path [--board <id>] [--workspace <path>] [--prompt]
+  agy-conductor log --flow <流程名> --result <结果> [--board <id>] [--workspace <path>] [--source <来源>] [--project <项目>]
+  agy-conductor progress [--board <id>] [--workspace <path>] [--goal <目标>] [--summary <摘要>] [--completed "a;b"] [--in-progress "c"] [--blockers "d"] [--decisions "e"] [--next "f"] [--note <公告补充>] [--source <来源>]
+  agy-conductor link --board <id> --name <项目名> [--path <本机路径>] [--git <GitLab链接>] [--notes <说明>]
+  agy-conductor sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>]
+  agy-conductor providers [--data-dir <dir>]
+  agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--model <模型>] [--dry-run]
 `);
 }
 

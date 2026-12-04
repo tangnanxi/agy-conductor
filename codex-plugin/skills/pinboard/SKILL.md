@@ -1,11 +1,11 @@
 ---
 name: pinboard
-description: 打开和管理 Pinboard 项目公告板与跨 AI / 跨会话上下文同步频道（Antigravity 与 Codex 实时共享 ~/.project-boards/*.md），支持同步当前任务进度、生成交接 .md 路径、记录自动化流程与一键沉淀云文档。
+description: 打开和管理 agy-conductor 项目公告板与跨 AI / 跨会话上下文同步频道（Antigravity 与 Codex 实时共享 ~/.project-boards/*.md），支持同步当前任务进度、生成交接 .md 路径、记录自动化流程与一键沉淀云文档。
 ---
 
-# Pinboard（跨 AI / 跨会话项目公告板）
+# agy-conductor（Agent CLI 编排器与跨 AI 共享项目公告板）
 
-使用 `pinboard` MCP 工具读写本地共享目录（`~/.project-boards/*.md`）中的项目公告与上下文频道，实现 Antigravity 与 Codex 实时同步：
+使用 agy-conductor 的 `pinboard` MCP 工具读写本地共享目录（`~/.project-boards/*.md`）中的项目公告与上下文频道，实现 Antigravity 与 Codex 实时同步：
 
 - **打开公告板**：调用 `open_project_board`，传入当前工作区 `workspace`（如有）与会话上下文。
 - **列出 / 读取公告**：调用 `list_project_boards` 或 `get_project_board`。

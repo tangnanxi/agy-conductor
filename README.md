@@ -1,16 +1,22 @@
-# Pinboard (`project-board-mcp`)
+# agy-conductor
 
-面向 **Antigravity** 与 **OpenAI Codex Desktop** 的开源 **跨 AI / 跨会话上下文同步 & 飞书群公告式项目信息板** MCP App。通过本地共享 `.md` 文件实现低 Token 上下文交接，支持按对话自动识别专属公告、15 轮 / `git push` 自动提醒，以及可插拔云文档一键同步（内置飞书 `lark-cli` 自动探测，并支持任意自定义文档 CLI）。
+> 用 **Antigravity** 统一指挥 **Codex** 等其他 **Agent CLI** 干活的开源编排器 & 跨 AI 共享项目公告板（MCP App，兼容旧名 `project-board-mcp` / Pinboard）。
+
+你只需要和主 Agent（Antigravity）对话，由它自动把重活派给本地 Agent CLI（如 `codex exec`），共享同一份本地 `.md` 项目公告上下文，在独立 `worktree` 里执行并把精简摘要与 `git diff` 交回主 Agent 审核定稿——告别在多个 AI 窗口之间来回复制进度。
 
 ## 核心特性
 
-- **飞书群公告式提炼记忆（省 Token）**：每个上下文频道对应 `~/.project-boards/<id>.md`，结构化沉淀三大核心区块：
+- **主从编排 Agent CLI + 强制审核门禁（`delegate_to_codex`）**：
+  - 由 Antigravity 主 Agent 指挥本地 `codex exec` 非交互执行耗时任务（代码重构、测试、批量修复、安全审计等）。
+  - 支持 `--worktree` 隔离改动、自动从磁盘读取同一份 `.md` 项目公告上下文、完整原始日志独立落盘到 `~/.project-boards/.runs/`（大幅节省主会话 Token）。
+  - 子 Agent 完成后自动收集 `git status` / `git diff --stat` 与精简摘要，写入 `⏳ 待审核` 记录，**禁止子 Agent 自行闭环，必须由主 Agent 审核验收**。
+- **跨 AI 共享的飞书群公告式项目信息板（低 Token 记忆）**：每个上下文频道对应 `~/.project-boards/<id>.md`，结构化沉淀三大核心区块：
   - `📌 项目公告`：固定置顶的项目元信息（PID、文档、域名、关键约定），以及内置的 `### 🔗 关联项目` 子区块（跨项目本机路径、GitLab 链接与说明，自动同步到 `workspaces`），更新进度时永不覆盖。
   - `🚦 当前任务进度`：**显式触发**更新（目标、已完成、进行中、卡点、关键决策、下一步），用于跨会话交接。
   - `⚙️ 自动化流程记录`：**自动触发**追加，按时间倒序保留最近 N 条（默认 20 条，自动裁剪防 Token 膨胀）。
 - **`.md` 路径一键跨会话接力**：通过 `sync_context_progress` 或侧边面板的「复制交接 / 复制路径」按钮，直接拿到本地 `.md` 文件路径，发给新会话（Antigravity 新对话、Codex 或任意本地 CLI）读取即可瞬间同步全部提炼上下文。
 - **Conversation & Workspace 双绑定**：支持同一 IDE 多会话及跨工具（Antigravity ↔ Codex）按对话 ID 或项目目录自动命中频道。
-- **轻量 CLI 支持 Hook / 自动化流程**：内置 `dist/cli.mjs`，自动化脚本跑完后可直接一行命令追加流程记录或导出交接路径。
+- **轻量 CLI 支持 Hook / 自动化流程**：内置 `dist/cli.mjs`（提供 `agy-conductor` / `pinboard` / `project-board` 命令），自动化脚本跑完后可直接一行命令派单、追加流程记录或导出交接路径。
 
 ## MCP 工具一览
 
@@ -35,7 +41,7 @@ npm run setup
 
 ## 可插拔云文档同步（通用能力）
 
-Pinboard 不强依赖任何特定本地 CLI，也不写死个人路径，采用**自动探测 + 自定义命令模板**的通用同步架构：
+agy-conductor 不强依赖任何特定本地 CLI，也不写死个人路径，采用**自动探测 + 自定义命令模板**的通用同步架构：
 
 1. **内置自动探测**：如果本机 `PATH` 中已安装并登录 `lark-cli`，自动激活 **`lark-doc`（飞书 Docx）** 同步器，首次点击面板「☁️ 同步云文档」自动创建并绑定链接，后续点击覆盖更新同一篇文档。
 2. **接入任意其他云文档 CLI**：在 `~/.project-boards/.sync-providers.json`（或面板内点击「配置自定义 CLI」自动生成模板）中声明任意本地 CLI（Notion / 语雀 / Google Docs / 内部 Wiki 脚本等），支持 `{{title}}`、`{{file}}`、`{{docId}}`、`{{docUrl}}`、`{{boardId}}` 占位符：
@@ -92,5 +98,5 @@ npm run build
 
 ## 双端配置
 
-- **Antigravity**：部署在 `~/.gemini/config/plugins/project-board/`，在右侧边栏 `+` 菜单选择「项目公告」Tab 或对 AI 说“打开本对话公告 / 同步当前进度”。
-- **Codex Desktop**：配置在 `~/.codex/config.toml` 的 `[mcp_servers.project-board]`，在对话侧边面板或全局侧边栏打开「项目公告」。
+- **Antigravity**：部署在 `~/.gemini/config/plugins/project-board/`，在右侧边栏 `+` 菜单选择「agy-conductor」Tab 或对 AI 说“打开本对话公告 / 同步当前进度”。
+- **Codex Desktop**：配置在 `~/.codex/config.toml` 的 `[mcp_servers.project-board]`，在对话侧边面板或全局侧边栏打开「agy-conductor」。

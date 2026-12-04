@@ -77,7 +77,7 @@ interface Snapshot {
   context?: ActiveContext;
 }
 
-const app = new App({ name: "Pinboard", version: "1.3.0" }, {});
+const app = new App({ name: "agy-conductor", version: "1.3.0" }, {});
 
 let state: Snapshot = {
   dataDir: "",
@@ -145,7 +145,7 @@ function buildHandoffPrompt(board: Pick<BoardMeta, "title" | "filePath">): strin
 }
 
 function buildAiSyncTriggerPrompt(board: Pick<BoardMeta, "id" | "title" | "filePath">): string {
-  return `请帮我总结当前对话并同步进度到 Pinboard 频道「${board.title}」(boardId: "${board.id}")：\n1. 调用 sync_context_progress 更新当前目标、已完成、进行中、关键决策与下一步（如有新增项目路径/GitLab/参考文档一并沉淀到置顶公告）。\n2. 在回复中输出精简的中文阶段总结，并附带本地 .md 文件路径（${board.filePath}）与可直接转发给新会话的交接指令。`;
+  return `请帮我总结当前对话并同步进度到 agy-conductor 频道「${board.title}」(boardId: "${board.id}")：\n1. 调用 sync_context_progress 更新当前目标、已完成、进行中、关键决策与下一步（如有新增项目路径/GitLab/参考文档一并沉淀到置顶公告）。\n2. 在回复中输出精简的中文阶段总结，并附带本地 .md 文件路径（${board.filePath}）与可直接转发给新会话的交接指令。`;
 }
 
 function buildTopicCloudSyncPrompt(
@@ -540,7 +540,7 @@ function renderTopbar() {
 
   const board = state.activeBoard;
   const isBoundHere = Boolean(board && (boardMatchesCurrentConversation(board) || boardMatchesCurrentWorkspace(board)));
-  const titleText = board ? board.title : "Pinboard";
+  const titleText = board ? board.title : "agy-conductor";
 
   topbarEl.innerHTML = `
     <button id="switcherToggleBtn" class="board-switcher-btn" title="切换公告（共 ${state.boards.length} 篇）">
