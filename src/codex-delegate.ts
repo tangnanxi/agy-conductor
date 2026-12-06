@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import type { Board } from "./storage.js";
+import { extractBoardContext, type Board } from "./storage.js";
+
+export type CodexContextMode = "blind" | "standard" | "full";
 
 export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -10,6 +12,7 @@ export interface DelegateToCodexOptions {
   task: string;
   workspace?: string;
   sandbox?: CodexSandboxMode;
+  contextMode?: CodexContextMode;
   model?: string;
   useWorktree?: boolean;
   timeoutSec?: number;
@@ -22,6 +25,7 @@ export interface DelegateToCodexResult {
   codexBin?: string;
   workspace: string;
   sandbox: CodexSandboxMode;
+  contextMode: CodexContextMode;
   durationMs: number;
   exitCode: number | null;
   summary: string;
@@ -95,12 +99,17 @@ function pruneOldRuns(runsDir: string, keep = 30): void {
   }
 }
 
-function buildCodexPrompt(board: Board | null, task: string): string {
-  const sections: string[] = [];
+function buildCodexPrompt(board: Board | null, task: string, contextMode: CodexContextMode, sandbox: CodexSandboxMode): string {
+  const sections: string[] = [
+    `# 上下文模式与权限边界`,
+    `当前上下文模式：${contextMode}（blind 仅客观硬事实；standard 硬事实、约定与进度；full 完整频道）。`,
+    `当前沙盒权限：${sandbox}。频道上下文仅供只读参考，不得直接改写公告主体或调用工具更新频道；结果由主 Agent 审核验收后按项落盘。`,
+    `不要自行读取完整频道文件或检索被当前模式剥离的记忆层。blind 模式请独立依据任务与代码形成结论，不推测主会话判断。`,
+  ];
   if (board) {
     sections.push(
-      `# 共享上下文频道：${board.title} (${board.filePath})`,
-      board.content.trim(),
+      `# 共享上下文频道：${board.title}`,
+      extractBoardContext(board.content, contextMode).trim(),
       `---`
     );
   }
@@ -159,6 +168,8 @@ export async function delegateToCodex(
 ): Promise<DelegateToCodexResult> {
   const start = Date.now();
   const sandbox: CodexSandboxMode = opts.sandbox || "workspace-write";
+  const contextMode: CodexContextMode = opts.contextMode ?? (sandbox === "read-only" ? "blind" : "standard");
+  if (!["blind", "standard", "full"].includes(contextMode)) throw new Error("无效的 contextMode");
   const workspace =
     opts.workspace?.trim() ||
     board?.workspaces?.[0] ||
@@ -172,6 +183,7 @@ export async function delegateToCodex(
       reviewRequired: false,
       workspace,
       sandbox,
+      contextMode,
       durationMs: Date.now() - start,
       exitCode: null,
       summary:
@@ -203,7 +215,7 @@ export async function delegateToCodex(
   }
   args.push("-"); // read prompt from stdin to avoid argv length/escaping limits
 
-  const prompt = buildCodexPrompt(board, opts.task);
+  const prompt = buildCodexPrompt(board, opts.task, contextMode, sandbox);
 
   if (opts.dryRun) {
     return {
@@ -212,9 +224,10 @@ export async function delegateToCodex(
       codexBin,
       workspace,
       sandbox,
+      contextMode,
       durationMs: Date.now() - start,
       exitCode: 0,
-      summary: `[DryRun] 已就绪：将使用 ${codexBin} 在目录 ${workspace}（sandbox: ${sandbox}${
+      summary: `[DryRun] 已就绪：将使用 ${codexBin} 在目录 ${workspace}（sandbox: ${sandbox}, contextMode: ${contextMode}${
         opts.useWorktree ? ", worktree 隔离" : ""
       }）执行任务，并带入${board ? `频道「${board.title}」的 .md 上下文` : "无频道上下文"}。`,
       dryRunCommand: `"${codexBin}" ${args.join(" ")}`,
@@ -255,6 +268,7 @@ export async function delegateToCodex(
         codexBin,
         workspace,
         sandbox,
+        contextMode,
         durationMs: Date.now() - start,
         exitCode: null,
         summary: `启动 Codex CLI 失败：${err.message}`,
@@ -279,6 +293,7 @@ export async function delegateToCodex(
         `Time: ${new Date().toISOString()}`,
         `Workspace: ${workspace}`,
         `Sandbox: ${sandbox}`,
+        `ContextMode: ${contextMode}`,
         `Board: ${board ? `${board.title} (${board.id})` : "none"}`,
         `ExitCode: ${code}${timedOut ? " (TIMED OUT)" : ""}`,
         ``,
@@ -319,6 +334,7 @@ export async function delegateToCodex(
         codexBin,
         workspace,
         sandbox,
+        contextMode,
         durationMs: Date.now() - start,
         exitCode: code,
         summary,

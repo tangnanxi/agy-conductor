@@ -10,8 +10,9 @@
   - 由 Antigravity 主 Agent 指挥本地 `codex exec` 非交互执行耗时任务（代码重构、测试、批量修复、安全审计等）。
   - 支持 `--worktree` 隔离改动、自动从磁盘读取同一份 `.md` 项目公告上下文、完整原始日志独立落盘到 `~/.project-boards/.runs/`（大幅节省主会话 Token）。
   - 子 Agent 完成后自动收集 `git status` / `git diff --stat` 与精简摘要，写入 `⏳ 待审核` 记录，**禁止子 Agent 自行闭环，必须由主 Agent 审核验收**。
-- **跨 AI 共享的飞书群公告式项目信息板（低 Token 记忆）**：每个上下文频道对应 `~/.project-boards/<id>.md`，结构化沉淀三大核心区块：
-  - `📌 项目公告`：固定置顶的项目元信息（PID、文档、域名、关键约定），以及内置的 `### 🔗 关联项目` 子区块（跨项目本机路径、GitLab 链接与说明，自动同步到 `workspaces`），更新进度时永不覆盖。
+- **跨 AI 共享的飞书群公告式项目信息板（低 Token 记忆）**：每个上下文频道对应 `~/.project-boards/<id>.md`，结构化沉淀四层记忆：
+  - `📌 项目公告`：固定置顶的客观项目元信息（PID、文档、域名），以及内置的 `### 🔗 关联项目` 子区块（跨项目本机路径、GitLab 链接与说明，自动同步到 `workspaces`），按 Key 精准更新，刷新进度保留未提及项。
+  - `🧭 约定与红线`：长期约束、用户偏好与验收红线，使用 `- [主题] 规则内容`，刷新进度永不覆盖。
   - `🚦 当前任务进度`：**显式触发**更新（目标、已完成、进行中、卡点、关键决策、下一步），用于跨会话交接。
   - `⚙️ 自动化流程记录`：**自动触发**追加，按时间倒序保留最近 N 条（默认 20 条，自动裁剪防 Token 膨胀）。
 - **`.md` 路径一键跨会话接力**：通过 `sync_context_progress` 或侧边面板的「复制交接 / 复制路径」按钮，直接拿到本地 `.md` 文件路径，发给新会话（Antigravity 新对话、Codex 或任意本地 CLI）读取即可瞬间同步全部提炼上下文。
@@ -27,6 +28,26 @@
 
 - `sync_to_cloud_doc`（云文档同步）：将当前频道（`mode: "board"`）或自主勾选的专题（`mode: "topic"`）同步到飞书云文档（自动探测 `lark-cli`）或 `.sync-providers.json` 中配置的任意自定义文档 CLI，专题云文档会自动归档到 `### 📚 参考文档`。
 - `delegate_to_codex`（主从编排 + 强制审核）：由主 Agent（如 Antigravity）指挥本地 `codex exec` 非交互执行重活（支持 `--worktree` 隔离、自动读 `.md` 上下文、独立落盘日志省主会话 Token），跑完返回 `git status` / `git diff --stat` 与精简摘要，标注 `⏳ 待审核` 交由主 Agent 验收放行。
+
+## 按项更新与委派上下文
+
+`sync_context_progress` 支持 `upsertFacts: {"项目PID": "demo_pid"}` 或 `[{"key": "项目PID", "value": "demo_pid"}]`；在公告主区按 Key（忽略大小写与中英文冒号）原位更新，新项追加，未提及项保留。`removeFacts: ["项目PID"]` 显式删除；`announcementNote` 与兼容字段 `pinnedNote` 中的 `Key: Value` 行同样 Upsert。
+
+约定使用 `upsertConstraints: [{"topic": "验收", "rule": "构建必须通过"}]` 或 `["[验收] 构建必须通过", "保留旧接口"]`：同主题忽略大小写原位更新，无主题按完整文本去重。`removeConstraints` 按主题名或完整条目精确删除；同次调用删除优先。调用方须先过滤寒暄、临时报错和未验证猜测；工具写入后回读校验并返回摘要。旧 `.md` 无约定区也可继续使用。
+
+`delegate_to_codex` 的 `contextMode`（CLI：`--context-mode`）控制注入的记忆层：
+
+| 模式 | 注入内容 |
+| --- | --- |
+| `blind` | 仅项目公告、关联项目与参考文档，供独立盲审 |
+| `standard` | 项目公告 + 约定与红线 + 当前进度，剥离流水与页脚 |
+| `full` | 完整频道正文 |
+
+未指定时，`sandbox: "read-only"` 默认 `blind`，其余默认 `standard`。子 Agent 只读所选频道上下文，不自行读取被剥离的记忆或改写公告主体；主 Agent 审核验收后落盘。模式属于提示词上下文隔离，文件访问权限仍由 sandbox 控制。
+
+```bash
+node dist/cli.mjs delegate --board my-channel --task "独立审查代码" --sandbox read-only --context-mode blind --dry-run
+```
 
 ## 一键跨平台安装（Antigravity / Codex / Claude Code / Cursor）
 

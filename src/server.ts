@@ -386,7 +386,7 @@ server.registerTool(
   {
     title: "同步当前任务进度并生成交接 .md 路径",
     description:
-      "显式触发：将当前会话提炼的任务进度（目标、已完成、进行中、卡点、关键决策、下一步）同步写入对应频道的本地 .md 文件，同时完整保留置顶「项目公告」与「关联项目」，并返回本地 .md 路径及可直接发送给新会话（Antigravity / Codex 等）的交接提示词。",
+      "显式触发：同步精简进度，长期硬事实与约定按项 Upsert，仅显式移除指定项，保留未提及条目及关联项目/参考文档。调用前须做反噪音过滤：寒暄、临时报错、未验证猜测不落盘；硬事实、约定、进度、流水分层存放。写入后回读做落盘自检，返回校验摘要、本地 .md 路径与交接提示词。",
     inputSchema: {
       boardId: z.string().optional().describe("目标频道/公告 ID 或标题关键词（不传时按 conversationId / workspace 自动匹配）"),
       title: z.string().optional().describe("可选：若目标频道不存在，新建时使用的频道标题"),
@@ -405,7 +405,17 @@ server.registerTool(
       announcementNote: z
         .string()
         .optional()
-        .describe("可选：需要沉淀到置顶「项目公告」的长期重要信息（追加，不会覆盖已有公告）"),
+        .describe("长期重要信息：Key: Value 按键 Upsert；其他文本去重追加；未提及项保留"),
+      pinnedNote: z.string().optional().describe("兼容旧字段；行为同 announcementNote"),
+      upsertFacts: z.union([
+        z.record(z.string()),
+        z.array(z.object({ key: z.string(), value: z.string() })),
+      ]).optional().describe("客观硬事实按 Key 原地更新（忽略大小写及中英文冒号）；新 Key 追加"),
+      removeFacts: z.array(z.string()).optional().describe("显式移除硬事实 Key；与 Upsert 冲突时移除优先"),
+      upsertConstraints: z.array(z.union([
+        z.object({ topic: z.string(), rule: z.string() }), z.string(),
+      ])).optional().describe("约定与红线：同主题原地更新；无主题字符串按完整文本去重追加"),
+      removeConstraints: z.array(z.string()).optional().describe("按主题名（忽略大小写）或完整文本精确移除约定"),
       projects: z
         .array(
           z.object({
@@ -432,6 +442,10 @@ server.registerTool(
   },
   async (args) => {
     const saved = storage.syncProgress(args);
+    const persisted = storage.getBoard(saved.id);
+    if (!persisted || persisted.content.trim() !== saved.content.trim()) {
+      throw new Error("落盘自检失败：回读内容与本次写入不一致");
+    }
     const handoffPrompt = buildHandoffPrompt(saved);
     const snapshot = buildSnapshot({
       boardId: saved.id,
@@ -446,6 +460,7 @@ server.registerTool(
           type: "text",
           text: [
             `已同步上下文进度到频道「${saved.title}」(id: ${saved.id})。`,
+            `落盘校验：已回读，内容一致；硬事实与约定按项更新，未指定项保留。`,
             `本地 .md 路径：${saved.filePath}`,
             ``,
             `可直接发给新会话（Antigravity / Codex 等）的交接指令：`,
@@ -657,6 +672,8 @@ server.registerTool(
         .enum(["read-only", "workspace-write", "danger-full-access"])
         .optional()
         .describe("Codex 沙盒权限：默认 workspace-write（可改代码）；纯 Code Review/排查建议用 read-only"),
+      contextMode: z.enum(["blind", "standard", "full"]).optional()
+        .describe("上下文模式：blind 仅客观硬事实；standard 加约定与进度；full 全文。默认 read-only 用 blind，其余用 standard"),
       model: z.string().optional().describe("可选：覆盖 Codex 默认模型"),
       useWorktree: z.boolean().optional().describe("可选：为 true 时启用 codex exec --worktree 独立工作树隔离（适合并行多任务）"),
       timeoutSec: z.number().int().min(30).max(900).optional().describe("超时秒数，默认 300 秒"),
@@ -666,7 +683,7 @@ server.registerTool(
     },
     _meta: UI_RESULT_META,
   },
-  async ({ task, boardId, workspace, sandbox, model, useWorktree, timeoutSec, dryRun, conversationId, conversationTitle }) => {
+  async ({ task, boardId, workspace, sandbox, contextMode, model, useWorktree, timeoutSec, dryRun, conversationId, conversationTitle }) => {
     const resolved = storage.resolveBoard({ boardId, conversationId, workspace });
     const target =
       resolved.matchedBy === "boardId" ||
@@ -679,6 +696,7 @@ server.registerTool(
       task,
       workspace,
       sandbox,
+      contextMode,
       model,
       useWorktree,
       timeoutSec,
@@ -701,7 +719,7 @@ server.registerTool(
         conversationTitle,
         workspace: result.workspace,
         flow: `Codex 委派：${task.trim().slice(0, 40)}`,
-        result: `${statusPrefix} (${Math.round(result.durationMs / 1000)}s) ${compactFirstLine || "执行完成"}`,
+        result: `${statusPrefix} (${Math.round(result.durationMs / 1000)}s, contextMode: ${result.contextMode}) ${compactFirstLine || "执行完成"}`,
         source: "Codex",
         project: path.basename(result.workspace),
       });
@@ -717,7 +735,7 @@ server.registerTool(
     const textLines = [
       `${result.ok ? "⏳" : "❌"} Codex 执行${result.ok ? "完毕（待主 Agent 审核验收）" : "失败"}（耗时 ${Math.round(
         result.durationMs / 1000
-      )}s，目录：${result.workspace}，sandbox：${result.sandbox}${useWorktree ? "，worktree 隔离" : ""}）`,
+      )}s，目录：${result.workspace}，sandbox：${result.sandbox}，contextMode：${result.contextMode}${useWorktree ? "，worktree 隔离" : ""}）`,
       updatedBoard ? `已记录待审状态到频道「${updatedBoard.title}」：${updatedBoard.filePath}` : "",
       result.logPath ? `完整执行日志：${result.logPath}` : "",
       result.dryRunCommand ? `预览命令：${result.dryRunCommand}` : "",

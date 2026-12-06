@@ -306,6 +306,7 @@ function renderMarkdown(md: string): string {
   const out: string[] = [];
   let inList = false;
   let inCode = false;
+  let inConstraints = false;
   let inProjectsSub = false;
   let inProjectCard = false;
   let codeLines: string[] = [];
@@ -371,6 +372,7 @@ function renderMarkdown(md: string): string {
       closeProjectsSection();
       const level = heading[1].length;
       const headingText = heading[2].trim();
+      if (level <= 2) inConstraints = level === 2 && headingText === "🧭 约定与红线";
       out.push(`<h${level}>${renderInlineMarkdown(headingText)}</h${level}>`);
       if (level === 3 && headingText.includes("关联项目")) {
         inProjectsSub = true;
@@ -423,6 +425,11 @@ function renderMarkdown(md: string): string {
       const indent = listMatch[1].length >= 2;
       let itemText = listMatch[2];
       let prefix = "";
+      const topic = inConstraints ? itemText.match(/^\[([^\]]+)\]\s*(.*)$/) : null;
+      if (topic) {
+        out.push(`<li><strong>${escapeHtml(topic[1])}</strong> ${renderInlineMarkdown(topic[2])}</li>`);
+        continue;
+      }
       if (itemText.startsWith("[x] ") || itemText.startsWith("[X] ")) {
         prefix = "✓ ";
         itemText = itemText.slice(4);
@@ -1358,7 +1365,7 @@ function renderEditor() {
     (isCreating && activeContext.conversationTitle ? activeContext.conversationTitle : "未命名公告");
   const initContent =
     board?.content ||
-    `## 📌 项目公告\n${isCreating && activeContext.workspace ? `本机路径: \`${activeContext.workspace}\`\n` : ""}\n## 🚦 当前任务进度\n- **当前目标**: \n`;
+    `## 📌 项目公告\n${isCreating && activeContext.workspace ? `本机路径: \`${activeContext.workspace}\`\n` : ""}\n## 🧭 约定与红线\n\n## 🚦 当前任务进度\n- **当前目标**: \n`;
 
   topbarEl.innerHTML = `
     <input id="editTitle" class="inline-title-input" placeholder="输入标题..." value="${escapeHtml(initTitle)}" />

@@ -1,6 +1,6 @@
 import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
 import { listCloudProviders, makeCloudDocBinding, syncBoardToCloud } from "./cloud-sync.js";
-import { delegateToCodex, type CodexSandboxMode } from "./codex-delegate.js";
+import { delegateToCodex, type CodexContextMode, type CodexSandboxMode } from "./codex-delegate.js";
 
 function parseArgs(argv: string[]) {
   const positionals: string[] = [];
@@ -58,7 +58,7 @@ function printHelp() {
   agy-conductor link --board <id> --name <项目名> [--path <本机路径>] [--git <GitLab链接>] [--notes <说明>]
   agy-conductor sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>]
   agy-conductor providers [--data-dir <dir>]
-  agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--model <模型>] [--dry-run]
+  agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--context-mode blind|standard|full] [--model <模型>] [--dry-run]
 `);
 }
 
@@ -189,10 +189,17 @@ if (cmd === "list") {
   const target =
     resolved.matchedBy === "boardId" || resolved.matchedBy === "workspace" ? resolved.board : null;
   const sandbox = (getStr(flags, "sandbox") as CodexSandboxMode | undefined) || "workspace-write";
+  const contextMode = getStr(flags, "context-mode", "contextMode");
+  if ((flags["context-mode"] !== undefined || flags.contextMode !== undefined) &&
+      (!contextMode || !["blind", "standard", "full"].includes(contextMode))) {
+    console.error("--context-mode 必须为 blind、standard 或 full");
+    process.exit(1);
+  }
   const res = await delegateToCodex(storage.dataDir, target, {
     task,
     workspace,
     sandbox,
+    contextMode: contextMode as CodexContextMode | undefined,
     model: getStr(flags, "model"),
     dryRun: Boolean(flags["dry-run"] || flags.dryRun),
   });
@@ -205,10 +212,11 @@ if (cmd === "list") {
       boardId: target.id,
       workspace: res.workspace,
       flow: `Codex 委派：${task.slice(0, 40)}`,
-      result: res.summary.split("\n")[0]?.slice(0, 180) || "执行完成",
+      result: `[contextMode: ${res.contextMode}] ${res.summary.split("\n")[0]?.slice(0, 180) || "执行完成"}`,
       source: "Codex",
     });
   }
+  console.log(`contextMode: ${res.contextMode}`);
   console.log(res.summary);
   if (res.logPath) console.log(`LOG: ${res.logPath}`);
 } else {

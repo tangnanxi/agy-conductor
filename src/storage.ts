@@ -104,6 +104,11 @@ export interface SyncProgressInput {
   nextSteps?: string[];
   summary?: string;
   announcementNote?: string;
+  pinnedNote?: string;
+  upsertFacts?: Record<string, string> | Array<{ key: string; value: string }>;
+  removeFacts?: string[];
+  upsertConstraints?: Array<{ topic: string; rule: string } | string>;
+  removeConstraints?: string[];
   projects?: ProjectLink[];
   docs?: DocLink[];
 }
@@ -122,6 +127,7 @@ export interface LogWorkflowInput {
 }
 
 const SECTION_PINNED = "## 📌 项目公告";
+export const SECTION_CONSTRAINTS = "## 🧭 约定与红线";
 const SUBSECTION_PROJECTS = "### 🔗 关联项目";
 const SUBSECTION_DOCS = "### 📚 参考文档";
 const LEGACY_SECTION_PROJECTS = "## 🔗 关联项目";
@@ -145,6 +151,8 @@ ${SUBSECTION_DOCS}
 需求文档: https://wiki.example.com/prd
 技术方案: https://wiki.example.com/tech-design
 UI稿: https://mastergo.com/file/example
+
+${SECTION_CONSTRAINTS}
 
 ${SECTION_PROGRESS}
 - **当前目标**: 示例频道，可点击顶部「⚡ 同步进度」或直接对 AI 说「同步当前进度」更新
@@ -442,6 +450,144 @@ function getSectionBody(content: string, heading: string): string | null {
     .trim();
 }
 
+/** Select only approved memory layers; never include frontmatter or the handoff footer. */
+export function extractBoardContext(content: string, mode: "blind" | "standard" | "full"): string {
+  if (mode === "full") return content;
+  const allowed = new Set<string>([SECTION_PINNED, LEGACY_SECTION_PROJECTS]);
+  if (mode === "standard") {
+    allowed.add(SECTION_CONSTRAINTS);
+    allowed.add(SECTION_PROGRESS);
+  }
+  const result: string[] = [];
+  let include = false;
+  let fence: string | null = null;
+  for (const line of content.replace(/\r\n/g, "\n").split("\n")) {
+    const marker = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null;
+    }
+    if (!fence && /^#{1,2}\s+/.test(line)) {
+      include = allowed.has(line.trim());
+    }
+    if (include) result.push(line);
+  }
+  return result.join("\n").trim();
+}
+
+function memoryKey(text: string): string {
+  return text.trim().replace(/[:：]\s*$/, "").trim().toLowerCase();
+}
+
+function singleLine(text: string): string {
+  if (/[\r\n]/.test(text)) throw new Error("记忆条目必须为单行文本");
+  return text.trim();
+}
+
+function parseFact(line: string): { key: string; value: string; prefix: string } | null {
+  const match = line.match(/^(\s*(?:[-*]\s+)?)([^#\s][^:：]*?)[:：]\s*(.*)$/);
+  if (!match || /^https?$/i.test(match[2])) return null;
+  const key = match[2].trim().replace(/^\*\*(.*?)\*\*$/, "$1");
+  return { key, value: match[3], prefix: match[1] };
+}
+
+function upsertPinnedMemory(content: string, input: SyncProgressInput): string {
+  const body = getSectionBody(content, SECTION_PINNED) ?? "";
+  const lines = body.split("\n");
+  // Facts belong only to the top-level announcement, never to project/doc rows.
+  const subStart = lines.findIndex((line) => /^###\s+/.test(line));
+  let facts = subStart < 0 ? lines : lines.slice(0, subStart);
+  const tail = subStart < 0 ? [] : lines.slice(subStart);
+  const updates = new Map<string, { key: string; value: string }>();
+  const notes: string[] = [];
+  for (const note of [input.announcementNote, input.pinnedNote]) {
+    for (const line of (note ?? "").split(/\r?\n/)) {
+      const fact = parseFact(line);
+      if (fact) updates.set(memoryKey(fact.key), fact);
+      else if (line.trim()) notes.push(line);
+    }
+  }
+  const entries = Array.isArray(input.upsertFacts)
+    ? input.upsertFacts
+    : Object.entries(input.upsertFacts ?? {}).map(([key, value]) => ({ key, value }));
+  for (const entry of entries) {
+    const key = singleLine(entry.key).replace(/[:：]\s*$/, "").trim();
+    const value = singleLine(entry.value);
+    if (!key) continue;
+    if (/[:：]/.test(key) || /^[#*-]/.test(key)) throw new Error("硬事实 Key 不能包含冒号或 Markdown 前缀");
+    updates.set(memoryKey(key), { key, value });
+  }
+  const removals = new Set((input.removeFacts ?? []).map(memoryKey));
+  const applied = new Set<string>();
+  facts = facts.flatMap((line) => {
+    const fact = parseFact(line);
+    if (!fact) return [line];
+    const key = memoryKey(fact.key);
+    if (removals.has(key)) return [];
+    const update = updates.get(key);
+    if (!update) return [line];
+    if (applied.has(key)) return [];
+    applied.add(key);
+    return [`${fact.prefix}${fact.key}: ${update.value}`];
+  });
+  while (facts.length && !facts[facts.length - 1].trim()) facts.pop();
+  for (const [key, fact] of updates) {
+    if (!applied.has(key) && !removals.has(key)) facts.push(`${fact.key}: ${fact.value}`);
+  }
+  for (const note of notes) {
+    if (!facts.some((line) => line.trim() === note.trim())) facts.push(note);
+  }
+  const merged = [facts.join("\n"), tail.join("\n")].filter(Boolean).join("\n\n");
+  return upsertMarkdownSection(content, SECTION_PINNED, merged, [
+    SECTION_CONSTRAINTS, SECTION_PROGRESS, SECTION_WORKFLOW, SECTION_HANDOFF,
+  ]);
+}
+
+function constraintParts(text: string): { topic?: string; text: string } {
+  const clean = text.trim().replace(/^[-*]\s+/, "");
+  const match = clean.match(/^\[([^\]]+)\]\s*(.*)$/);
+  return { ...(match ? { topic: memoryKey(match[1]) } : {}), text: clean };
+}
+
+function upsertConstraintMemory(content: string, input: SyncProgressInput): string {
+  const existing = getSectionBody(content, SECTION_CONSTRAINTS);
+  if (existing !== null && !input.upsertConstraints?.length && !input.removeConstraints?.length) return content;
+  let lines = existing ? existing.split("\n") : [];
+  for (const entry of input.upsertConstraints ?? []) {
+    let text: string;
+    if (typeof entry === "string") text = singleLine(entry).replace(/^[-*]\s+/, "");
+    else {
+      const topic = singleLine(entry.topic);
+      const rule = singleLine(entry.rule);
+      if (!topic || /[\[\]]/.test(topic)) throw new Error("约定主题不能为空或包含方括号");
+      text = `[${topic}] ${rule}`;
+    }
+    if (!text) continue;
+    const item = constraintParts(text);
+    const matches = (line: string) => {
+      if (!/^\s*[-*]\s+/.test(line)) return false;
+      const prev = constraintParts(line);
+      return item.topic ? prev.topic === item.topic : prev.text === item.text;
+    };
+    const index = lines.findIndex(matches);
+    if (index < 0) lines.push(`- ${text}`);
+    else lines = lines.flatMap((line, i) => i === index ? [`- ${text}`] : matches(line) ? [] : [line]);
+  }
+  lines = lines.filter((line) => {
+    if (!/^\s*[-*]\s+/.test(line)) return true;
+    const item = constraintParts(line);
+    return !(input.removeConstraints ?? []).some((raw) => {
+      const remove = constraintParts(singleLine(raw));
+      return item.text === remove.text || Boolean(item.topic && (
+        item.topic === memoryKey(remove.text) || item.topic === remove.topic && /^\[[^\]]+\]$/.test(remove.text)
+      ));
+    });
+  });
+  return upsertMarkdownSection(content, SECTION_CONSTRAINTS, lines.join("\n"), [
+    SECTION_PROGRESS, SECTION_WORKFLOW, SECTION_HANDOFF,
+  ]);
+}
+
 function upsertMarkdownSection(
   content: string,
   heading: string,
@@ -526,6 +672,7 @@ function upsertSubsectionInsidePinned(
     const after = lines.slice(range.end).join("\n").trimStart();
     const nextPinnedBody = [before, after].filter(Boolean).join("\n\n");
     return upsertMarkdownSection(content, SECTION_PINNED, nextPinnedBody, [
+      SECTION_CONSTRAINTS,
       SECTION_PROGRESS,
       SECTION_WORKFLOW,
       SECTION_HANDOFF,
@@ -560,6 +707,7 @@ function upsertSubsectionInsidePinned(
       }
     }
     return upsertMarkdownSection(content, SECTION_PINNED, nextPinnedBody, [
+      SECTION_CONSTRAINTS,
       SECTION_PROGRESS,
       SECTION_WORKFLOW,
       SECTION_HANDOFF,
@@ -567,6 +715,7 @@ function upsertSubsectionInsidePinned(
   }
 
   return upsertMarkdownSection(content, SECTION_PINNED, block, [
+    SECTION_CONSTRAINTS,
     SECTION_PROGRESS,
     SECTION_WORKFLOW,
     SECTION_HANDOFF,
@@ -589,69 +738,6 @@ function upsertDocsInsidePinned(content: string, docs: DocLink[]): string {
     SUBSECTION_DOCS,
     docs.length > 0 ? renderDocsSection(docs) : null
   );
-}
-
-function appendNoteInsidePinned(content: string, note: string): string {
-  const trimmedNote = note.trim();
-  if (!trimmedNote) return content;
-
-  const existingPinned = getSectionBody(content, SECTION_PINNED);
-  if (existingPinned !== null) {
-    // Deduplicate lines that already exist in the pinned section
-    const existingLines = new Set(
-      existingPinned
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean)
-    );
-    const dedupedNote = trimmedNote
-      .split("\n")
-      .filter((l) => !l.trim() || !existingLines.has(l.trim()))
-      .join("\n")
-      .trim();
-    if (!dedupedNote) return content;
-
-    let firstSubStart = -1;
-    for (const sub of [SUBSECTION_PROJECTS, SUBSECTION_DOCS]) {
-      const r = findSubsectionRange(existingPinned, sub);
-      if (r && (firstSubStart === -1 || r.start < firstSubStart)) {
-        firstSubStart = r.start;
-      }
-    }
-    let mergedPinned: string;
-    if (firstSubStart !== -1) {
-      const lines = existingPinned.split("\n");
-      const before = lines.slice(0, firstSubStart).join("\n").trimEnd();
-      const subAndAfter = lines.slice(firstSubStart).join("\n").trimStart();
-      const withNote = before ? `${before}\n${dedupedNote}` : dedupedNote;
-      mergedPinned = `${withNote}\n\n${subAndAfter}`;
-    } else {
-      mergedPinned = existingPinned ? `${existingPinned}\n${dedupedNote}` : dedupedNote;
-    }
-    return upsertMarkdownSection(content, SECTION_PINNED, mergedPinned, [
-      SECTION_PROGRESS,
-      SECTION_WORKFLOW,
-      SECTION_HANDOFF,
-    ]);
-  }
-
-  // Legacy board without explicit pinned heading: insert before progress/workflow/handoff
-  const insertBefore = [SECTION_PROGRESS, SECTION_WORKFLOW, SECTION_HANDOFF];
-  let anchorLine = -1;
-  const normalized = content.replace(/\r\n/g, "\n");
-  for (const anchor of insertBefore) {
-    const r = findSectionRange(normalized, anchor);
-    if (r && (anchorLine === -1 || r.start < anchorLine)) {
-      anchorLine = r.start;
-    }
-  }
-  if (anchorLine !== -1) {
-    const lines = normalized.split("\n");
-    const before = lines.slice(0, anchorLine).join("\n").trimEnd();
-    const after = lines.slice(anchorLine).join("\n").trimStart();
-    return [before, trimmedNote, after].filter(Boolean).join("\n\n");
-  }
-  return `${normalized.trimEnd()}\n\n${trimmedNote}`;
 }
 
 function renderProjectsSection(projects: ProjectLink[]): string {
@@ -1236,10 +1322,11 @@ export class BoardStorage {
 
     let nextContent = target.content;
 
-    // Optional additive note to pinned announcement (never overwrites existing announcement)
-    if (input.announcementNote && input.announcementNote.trim()) {
-      nextContent = appendNoteInsidePinned(nextContent, input.announcementNote);
+    // Only explicitly mentioned items change; explicit removals win over upserts.
+    if (input.announcementNote || input.pinnedNote || input.upsertFacts || input.removeFacts) {
+      nextContent = upsertPinnedMemory(nextContent, input);
     }
+    nextContent = upsertConstraintMemory(nextContent, input);
 
     if (nextProjects.length > 0) {
       nextContent = upsertProjectsInsidePinned(nextContent, nextProjects);
