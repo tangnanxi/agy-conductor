@@ -134,7 +134,7 @@ server.registerResource(
   })
 );
 
-server.registerTool("search_agent_history", {
+if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool("search_agent_history", {
   title: "查询已验证流程与 CLI 历史",
   description: "在执行不熟悉的构建/测试/烧录/部署流程前或首次报错时，优先调用此工具查询已验证流程并跨 Codex/Claude/Antigravity 历史会话反查跑通的命令。路径以占位符返回，执行前需补全。",
   inputSchema: { query: z.string().optional(), workspace: z.string().optional(), sources: z.array(z.enum(["codex", "claude", "antigravity", "cli"])).optional(), category: z.enum(["build", "test", "flash", "deploy", "script", "recovered"]).optional(), limit: z.number().int().min(1).max(100).optional() },
@@ -178,7 +178,7 @@ server.registerTool(
 );
 
 // 2. Model tools for reading/updating/binding boards from conversation
-server.registerTool(
+if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
   "list_project_boards",
   {
     title: "列出所有项目公告",
@@ -225,7 +225,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
   "get_project_board",
   {
     title: "读取项目公告内容",
@@ -287,7 +287,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
   "save_project_board",
   {
     title: "创建或更新项目公告",
@@ -329,7 +329,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
   "bind_project_board",
   {
     title: "绑定或解绑对话/项目目录到公告",
@@ -484,7 +484,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
   "log_workflow_event",
   {
     title: "记录自动化流程执行摘要",
@@ -529,7 +529,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
   "link_project_to_board",
   {
     title: "跨项目关联到上下文频道",
@@ -586,7 +586,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
   "sync_to_cloud_doc",
   {
     title: "同步频道公告或专题总结到云文档（飞书 / 自定义 CLI）",
@@ -769,7 +769,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
   "delete_project_board",
   {
     title: "删除项目公告",

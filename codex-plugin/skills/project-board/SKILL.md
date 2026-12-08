@@ -7,8 +7,16 @@ description: 使用 agy-conductor 管理类似飞书群公告的项目信息板�
 
 使用 agy-conductor 的 `project-board` MCP 工具读写本地共享目录（`~/.project-boards/*.md`）中的项目公告/上下文频道。每个频道对应一个结构化、省 Token 的本地 `.md` 文件，包含四层「📌 项目公告（含关联项目与参考文档）」「🧭 约定与红线」「🚦 当前任务进度」「⚙️ 自动化流程记录」及交接页脚。
 
+## 极简 MCP、自动记忆与 CLI
+
+默认模型只见 3 个 MCP 工具：`open_project_board`（唯一面板入口）、`delegate_to_codex`（blind/standard/full 上下文与强制主 Agent 审核）、`sync_context_progress`（进度及硬事实、约定红线按项 Upsert）。app-only 工具仅供面板内部调用，所有按钮功能保留。服务器启动环境设置 `AGY_FULL_MCP_TOOLS=1` 可恢复全部 12 个模型工具。
+
+Antigravity SessionStart 自动按工作区精确匹配频道，注入公告硬事实、约定红线、当前进度及最近 5 条已验证命令；上下文最多 1500 字符，无匹配返回 `{}`，异常静默退出。路径与敏感内容过滤后注入。PostToolUse 被动捕获跑通命令到 `.verified-flows.json`，工作区哈希匹配，跨会话复用；Codex 安装保留其 PostToolUse 捕获。
+
+其余操作统一使用全功能 CLI（未安装命令时用 `node <repo>/dist/cli.mjs`）：`agy-conductor list`、`get --board <id>`、`save --input <JSON文件>`（SaveBoardInput，含 title/content）、`bind --board <id> --conversation <会话ID> --workspace <目录>`、`delete --board <id>`、`log --board <id> --flow <流程> --result <结果>`、`link --board <id> --name <名称> --path <目录>`、`sync-cloud --board <id>`、`history --workspace <目录> --query build`、`flows --workspace <目录>`。专题云文档：`sync-cloud --mode topic --board <id> --title <标题> --content-file <Markdown文件>`；已有文档加 `--doc <URL或token>`。CLI 参数按 shell 规则引用，敏感信息不落盘。
+
 ## 关键约定：始终传入当前对话与工作区上下文
-调用 `open_project_board`、`get_project_board`、`save_project_board`、`bind_project_board`、`sync_context_progress`、`log_workflow_event`、`link_project_to_board` 时，**务必传入当前对话的 `conversationId`**（即系统上下文中的 Conversation ID），如果当前有活动工作区目录，同时传入 `workspace` 绝对路径。
+调用 3 个核心 MCP 工具时，**务必传入当前对话的 `conversationId`**（即系统上下文中的 Conversation ID），如果当前有活动工作区目录，同时传入 `workspace` 绝对路径。
 
 ## 四大核心场景
 
@@ -20,17 +28,17 @@ description: 使用 agy-conductor 管理类似飞书群公告的项目信息板�
 
 ### 2. 自动化流程完成后自动记录
 每当完成一项自动化流程（如构建发布、脚本批处理、跨仓同步、提 MR/PR、自动化测试/部署等）：
-- 主动调用 `log_workflow_event`，用精简的一句话记录 `flow`（流程名）与 `result`（核心产出），传入 `source` 与 `project`。
+- 执行 CLI `agy-conductor log`，用精简的一句话记录 `flow`（流程名）与 `result`（核心产出），传入 `source` 与 `project`。
 - 外部脚本或 Hook 也可直接调用 `pinboard log --board <id> --flow "<流程名>" --result "<结果>"`（或 `node <repo>/dist/cli.mjs log ...`）。
 
 ### 3. 跨项目手动关联到同一个上下文频道
 当用户希望将多个项目挂到同一个频道（记录本机路径、GitLab 链接与说明）时：
-- 调用 `link_project_to_board({ boardId, name, localPath, gitUrl, notes, conversationId, workspace })`，系统会自动写入置顶「关联项目」区并同步到 `workspaces`。
+- 执行 CLI `agy-conductor link --board <id> --name <名称> --path <目录> --git <地址> --notes <说明>`，系统会自动写入置顶「关联项目」区并同步到 `workspaces`。
 
 ### 4. 新会话收到 `.md` 路径接力
 当用户直接发来一个 `~/.project-boards/<id>.md` 路径时：
 - 先读取该 `.md` 文件对齐全部提炼上下文（项目公告、关联项目、当前进度、流程记录）。
-- 顺手调用 `bind_project_board({ boardId, conversationId, workspace })` 将当前新会话绑定到该频道，确保后续进度与流程记录无缝回写到同一份 `.md`。
+- 顺手执行 CLI `agy-conductor bind --board <id> --conversation <会话ID> --workspace <目录>` 将当前新会话绑定到该频道，确保后续进度与流程记录无缝回写到同一份 `.md`。
 
 ## 四层记忆、按项 Upsert 与盲审
 

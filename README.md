@@ -29,6 +29,14 @@
 
 ---
 
+## 极简 MCP、自动记忆与 CLI
+
+默认模型只见 3 个 MCP 工具：`open_project_board`（唯一面板入口）、`delegate_to_codex`（blind/standard/full 上下文与强制主 Agent 审核）、`sync_context_progress`（进度及硬事实、约定红线按项 Upsert）。app-only 工具仅供面板内部调用，所有按钮功能保留。服务器启动环境设置 `AGY_FULL_MCP_TOOLS=1` 可恢复全部 12 个模型工具。
+
+Antigravity SessionStart 自动按工作区精确匹配频道，注入公告硬事实、约定红线、当前进度及最近 5 条已验证命令；上下文最多 1500 字符，无匹配返回 `{}`，异常静默退出。路径与敏感内容过滤后注入。PostToolUse 被动捕获跑通命令到 `.verified-flows.json`，工作区哈希匹配，跨会话复用；Codex 安装保留其 PostToolUse 捕获。
+
+其余操作统一使用全功能 CLI（未安装命令时用 `node <repo>/dist/cli.mjs`）：`agy-conductor list`、`get --board <id>`、`save --input <JSON文件>`（SaveBoardInput，含 title/content）、`bind --board <id> --conversation <会话ID> --workspace <目录>`、`delete --board <id>`、`log --board <id> --flow <流程> --result <结果>`、`link --board <id> --name <名称> --path <目录>`、`sync-cloud --board <id>`、`history --workspace <目录> --query build`、`flows --workspace <目录>`。专题云文档：`sync-cloud --mode topic --board <id> --title <标题> --content-file <Markdown文件>`；已有文档加 `--doc <URL或token>`。CLI 参数按 shell 规则引用，敏感信息不落盘。
+
 ## 快速上手（3 分钟）
 
 ### 前置条件
@@ -96,7 +104,7 @@ node dist/cli.mjs delegate --task "检查当前仓库结构" --sandbox read-only
 
 ### 场景 3：自动记住跑通的命令，跑不通时跨 CLI 反查历史
 - **被动捕获（0 手动、0 Token）**：安装后自动挂接 `PostToolUse` 钩子。你在 Codex / Claude Code / Antigravity 里跑通的编译、测试、烧录、部署命令（以及“先报错后来调通”的排坑命令），会自动去噪并写入 `~/.project-boards/.verified-flows.json`。
-- **历史兜底（`search_agent_history`）**：当某个流程不熟悉或首次报错时，AI 会先查已验证索引，再只读反查 **Codex / Claude Code / Antigravity** 近期本地历史会话里跑通的命令，不再重复踩坑。
+- **历史兜底（CLI `agy-conductor history`）**：当某个流程不熟悉或首次报错时，AI 会先查已验证索引，再只读反查 **Codex / Claude Code / Antigravity** 近期本地历史会话里跑通的命令，不再重复踩坑。
 
 ```bash
 # 查看已捕获的跑通命令
@@ -159,7 +167,7 @@ agy-conductor sync-cloud --board <id>
 
 ---
 
-## MCP 工具一览
+## MCP 工具一览（除 3 个核心工具外须启用兼容开关）
 
 | 工具名 | 作用 |
 |---|---|

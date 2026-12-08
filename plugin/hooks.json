@@ -5,6 +5,11 @@
         "type": "command",
         "command": "node ./hooks/sync-reminder.mjs",
         "timeout": 10
+      },
+      {
+        "type": "command",
+        "command": "node ./hooks/session-context.mjs",
+        "timeout": 2
       }
     ],
     "PreInvocation": [

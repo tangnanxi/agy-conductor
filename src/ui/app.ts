@@ -165,7 +165,7 @@ function buildTopicCloudSyncPrompt(
   const targetHint = docUrlOrId?.trim()
     ? `覆盖更新已有云文档（docUrlOrId: "${docUrlOrId.trim()}"）`
     : "新建独立专题云文档并自动归档到项目公告的参考文档中";
-  return `请结合当前会话的实际过程与细节，只聚焦以下我勾选的主题，提炼成一篇结构清晰、可直接给团队阅读的 Markdown 文档：\n${topicLines}\n\n提炼完成后，请调用 project-board 的 sync_to_cloud_doc 工具（mode: "topic", boardId: "${board.id}", provider: "${provider}"，传入合适的 customTitle 和 customContent，${targetHint}），并把生成的云文档链接发给我。`;
+  return `请结合当前会话的实际过程与细节，只聚焦以下我勾选的主题，提炼成一篇结构清晰、可直接给团队阅读的 Markdown 文档：\n${topicLines}\n\n提炼完成后，请将正文保存为临时 Markdown 文件，通过 agy-conductor sync-cloud CLI（--mode topic --board ${JSON.stringify(board.id)} --provider ${JSON.stringify(provider)} --title <标题> --content-file <文件>，${targetHint}，已有文档用 --doc 指定），并把生成的云文档链接发给我。`;
 }
 
 function buildLocateCurrentConvPrompt(): string {
@@ -173,7 +173,7 @@ function buildLocateCurrentConvPrompt(): string {
 }
 
 function buildBindCurrentConvPrompt(board: Pick<BoardMeta, "id" | "title">): string {
-  return `请将当前对话绑定到项目公告「${board.title}」(boardId: "${board.id}")：调用 project-board 的 bind_project_board 工具，传入当前 conversationId、简短的 conversationTitle（概括本对话主题）以及当前 workspace（如有）。`;
+  return `请将当前对话绑定到项目公告「${board.title}」(boardId: "${board.id}")：执行 agy-conductor bind --board ${JSON.stringify(board.id)} --conversation <当前会话ID> --title <简短会话标题> --workspace <当前工作区>（参数请按 shell 规则安全引用）。`;
 }
 
 async function openFileInNativeEditor(filePath: string) {

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { searchAgentHistory } from "./agent-history.js";
 import { listVerifiedFlows, type FlowCategory, type FlowSource } from "./verified-flows.js";
 import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
@@ -55,11 +56,14 @@ function printHelp() {
 用法:
   agy-conductor flows|history [--workspace <path>] [--query <text>] [--sources codex,claude,antigravity] [--category <category>] [--limit <n>]
   agy-conductor list [--data-dir <dir>]
+  agy-conductor get|delete --board <id>
+  agy-conductor save --input <JSON文件>
+  agy-conductor bind --board <id> [--conversation <id>] [--title <会话标题>] [--workspace <path>]
   agy-conductor path [--board <id>] [--workspace <path>] [--prompt]
   agy-conductor log --flow <流程名> --result <结果> [--board <id>] [--workspace <path>] [--source <来源>] [--project <项目>]
   agy-conductor progress [--board <id>] [--workspace <path>] [--goal <目标>] [--summary <摘要>] [--completed "a;b"] [--in-progress "c"] [--blockers "d"] [--decisions "e"] [--next "f"] [--note <公告补充>] [--source <来源>]
   agy-conductor link --board <id> --name <项目名> [--path <本机路径>] [--git <GitLab链接>] [--notes <说明>]
-  agy-conductor sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>]
+  agy-conductor sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>] [--mode topic --title <标题> --content-file <Markdown文件>]
   agy-conductor providers [--data-dir <dir>]
   agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--context-mode blind|standard|full] [--model <模型>] [--dry-run]
 `);
@@ -80,6 +84,25 @@ if (cmd === "flows" || cmd === "history") {
   const options = {workspace: getStr(flags, "workspace"), query: getStr(flags, "query"), category: getStr(flags, "category") as FlowCategory | undefined, limit: Number(getStr(flags, "limit")) || undefined, sources: getStr(flags, "sources")?.split(/[,;]/).map(s => s.trim()) as FlowSource[] | undefined};
   const rows = cmd === "history" ? searchAgentHistory(dataDir, options) : listVerifiedFlows(dataDir, options).filter(r => !options.sources || options.sources.includes(r.source));
   console.log(JSON.stringify(rows, null, 2));
+} else if (cmd === "get" || cmd === "delete" || cmd === "bind") {
+  const id = getStr(flags, "board", "id");
+  if (!id || !storage.getBoard(id)) throw new Error("未找到指定频道");
+  if (cmd === "get") console.log(JSON.stringify(storage.getBoard(id), null, 2));
+  else if (cmd === "delete") console.log(JSON.stringify({ deleted: storage.deleteBoard(id) }));
+  else {
+    const conversation = getStr(flags, "conversation");
+    const workspace = getStr(flags, "workspace");
+    if (!conversation && !workspace) throw new Error("需要 --conversation 或 --workspace");
+    if (conversation) storage.bindConversation(id, { id: conversation, title: getStr(flags, "title") });
+    if (workspace) storage.bindWorkspace(id, workspace);
+    console.log(JSON.stringify(storage.getBoard(id)));
+  }
+} else if (cmd === "save") {
+  const input = getStr(flags, "input");
+  if (!input) throw new Error("需要 --input JSON文件");
+  const data = JSON.parse(fs.readFileSync(input, "utf8"));
+  if (typeof data.title !== "string" || typeof data.content !== "string") throw new Error("需要 title 与 content");
+  console.log(storage.saveBoard(data).filePath);
 } else if (cmd === "list") {
   const boards = storage.listBoards();
   if (boards.length === 0) {
@@ -177,12 +200,17 @@ if (cmd === "flows" || cmd === "history") {
   const res = syncBoardToCloud(storage.dataDir, resolved.board, {
     provider: getStr(flags, "provider"),
     docUrlOrId: getStr(flags, "doc", "url"),
+    mode: getStr(flags, "mode") === "topic" ? "topic" : "board",
+    customTitle: getStr(flags, "title"),
+    customContent: getStr(flags, "content-file") ? fs.readFileSync(getStr(flags, "content-file")!, "utf8") : undefined,
   });
   if (!res.ok) {
     console.error(res.message);
     process.exit(1);
   }
-  storage.setCloudDoc(resolved.board.id, makeCloudDocBinding(res, resolved.board.cloudDoc));
+  if (getStr(flags, "mode") === "topic") {
+    if (res.docUrl) storage.addDoc(resolved.board.id, { title: getStr(flags, "title") || "专题总结", url: res.docUrl, notes: "专题云文档" });
+  } else storage.setCloudDoc(resolved.board.id, makeCloudDocBinding(res, resolved.board.cloudDoc));
   console.log(res.docUrl || res.message);
 } else if (cmd === "delegate") {
   const task = getStr(flags, "task");

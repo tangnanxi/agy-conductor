@@ -139,6 +139,7 @@ if (targets.includes("antigravity")) {
     path.join(REPO_ROOT, "plugin", "hooks", "sync-reminder.mjs"),
     path.join(agyDir, "hooks", "sync-reminder.mjs")
   );
+  copyFileSafe(path.join(REPO_ROOT, "plugin", "hooks", "session-context.mjs"), path.join(agyDir, "hooks", "session-context.mjs"));
   copyFileSafe(canonicalSkillPath, path.join(agyDir, "skills", "project-board", "SKILL.md"));
   copyFileSafe(logoPath, path.join(agyDir, "assets", "logo.svg"));
 }
@@ -196,9 +197,9 @@ Use the agy-conductor MCP tools (or \`${NODE_BIN} ${path.join(REPO_ROOT, "dist",
 User request: $ARGUMENTS
 
 - To sync progress & get handoff \`.md\` path: call \`sync_context_progress\` (or \`cli.mjs progress --prompt\`).
-- To link a project (local path + Git URL): call \`link_project_to_board\`.
+- To link a project: run \`agy-conductor link --board <id> --name <name> --path <path>\`.
 - To delegate heavy coding to Codex: call \`delegate_to_codex\`.
-- To sync to cloud doc: call \`sync_to_cloud_doc\`.
+- To sync to cloud doc: run \`agy-conductor sync-cloud --board <id>\`.
 `;
   writeFileSafe(path.join(HOME, ".claude", "commands", "pinboard.md"), claudeCmd);
   console.log(
