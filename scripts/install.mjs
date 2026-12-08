@@ -75,6 +75,21 @@ function copyFileSafe(src, dst) {
   console.log(`✓ copied ${dst}`);
 }
 
+// Merge event arrays recursively; preserve unrelated hooks and reject malformed files.
+function mergeHooks(file, incoming) {
+  const existing = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+  function merge(a, b) {
+    if (Array.isArray(b)) { const out = Array.isArray(a) ? [...a] : []; for (const item of b) if (!out.some(x => JSON.stringify(x) === JSON.stringify(item))) out.push(item); return out; }
+    if (b && typeof b === "object") { const out = {...a}; for (const [k,v] of Object.entries(b)) out[k] = merge(out[k], v); return out; }
+    return a === undefined ? b : a;
+  }
+  writeFileSafe(file, JSON.stringify(merge(existing, incoming), null, 2) + "\n");
+}
+function installCapture(dir) {
+  for (const name of ["capture-flow.mjs", "flow-core.mjs"]) copyFileSafe(path.join(REPO_ROOT, "plugin", "hooks", name), path.join(dir, "hooks", name));
+  mergeHooks(path.join(dir, "hooks.json"), {hooks: {PostToolUse: [{matcher: "Bash|bash|exec_command|shell|shell_command|run_command", hooks: [{type: "command", command: "node ./hooks/capture-flow.mjs", timeout: 2}]}]}});
+}
+
 const canonicalSkillPath = path.join(REPO_ROOT, "plugin", "skills", "project-board", "SKILL.md");
 const codexSkillPath = path.join(REPO_ROOT, "codex-plugin", "skills", "pinboard", "SKILL.md");
 const logoPath = path.join(REPO_ROOT, "codex-plugin", "assets", "logo.svg");
@@ -118,7 +133,8 @@ if (targets.includes("antigravity")) {
       2
     ) + "\n"
   );
-  copyFileSafe(path.join(REPO_ROOT, "plugin", "hooks.json"), path.join(agyDir, "hooks.json"));
+  mergeHooks(path.join(agyDir, "hooks.json"), JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "plugin", "hooks.json"), "utf8")));
+  installCapture(agyDir);
   copyFileSafe(
     path.join(REPO_ROOT, "plugin", "hooks", "sync-reminder.mjs"),
     path.join(agyDir, "hooks", "sync-reminder.mjs")
@@ -130,6 +146,7 @@ if (targets.includes("antigravity")) {
 // 2. Codex / ChatGPT Work
 if (targets.includes("codex")) {
   console.log("\n=== Installing for Codex / ChatGPT Work ===");
+  installCapture(path.join(REPO_ROOT, "codex-plugin"));
   writeFileSafe(
     path.join(REPO_ROOT, "codex-plugin", ".mcp.json"),
     JSON.stringify(

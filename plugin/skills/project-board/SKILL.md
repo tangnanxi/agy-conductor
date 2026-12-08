@@ -50,3 +50,7 @@ description: 使用 agy-conductor 管理类似飞书群公告的项目信息板�
 `announcementNote` 与兼容字段 `pinnedNote` 中的 `Key: Value` 行也按键 Upsert。显式删除优先于同次 Upsert；旧文件缺少约定区无需迁移。调用前做反噪音过滤：寒暄、临时报错、未验证猜测不落盘；调用后检查工具返回的回读校验摘要。
 
 委派时可传 `contextMode: "blind" | "standard" | "full"`（CLI：`--context-mode`）：`blind` 只注入公告硬事实、关联项目与参考文档；`standard` 再加约定与进度；`full` 注入全文。默认只读沙盒用 `blind`，其他用 `standard`。子 Agent 只读选定频道上下文，不读取被剥离的记忆层、不直接修改公告主体；主 Agent 审核验收后再落盘。此隔离控制提示词，文件权限仍由 sandbox 决定。
+
+## 已验证流程与历史反查
+执行不熟悉的构建、测试、烧录、部署流程前或首次报错时，优先调用 `search_agent_history`（query/workspace/sources/category/limit）。先返回共享已验证索引，再只读扫描 Codex、Claude、Antigravity 最近各 40 份历史；仅返回已成功命令，不执行历史命令。CLI：`agy-conductor flows --category build`、`agy-conductor history --query build --sources codex,claude`。
+安装 Codex/Antigravity 时幂等合并 PostToolUse 捕获钩子；支持 Claude Bash payload，Claude 可手动注册同一钩子。索引位于数据目录 `.verified-flows.json`，每工作区 15 条、最多 60 工作区；工作区以哈希匹配，命令绝对路径替换为 `<path>`，敏感词命令整条丢弃。路径占位符需人工补全。

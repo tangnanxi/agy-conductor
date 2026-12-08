@@ -1,3 +1,5 @@
+import { searchAgentHistory } from "./agent-history.js";
+import { listVerifiedFlows, type FlowCategory, type FlowSource } from "./verified-flows.js";
 import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
 import { listCloudProviders, makeCloudDocBinding, syncBoardToCloud } from "./cloud-sync.js";
 import { delegateToCodex, type CodexContextMode, type CodexSandboxMode } from "./codex-delegate.js";
@@ -51,6 +53,7 @@ function printHelp() {
 兼容命令别名: project-board / pinboard
 
 用法:
+  agy-conductor flows|history [--workspace <path>] [--query <text>] [--sources codex,claude,antigravity] [--category <category>] [--limit <n>]
   agy-conductor list [--data-dir <dir>]
   agy-conductor path [--board <id>] [--workspace <path>] [--prompt]
   agy-conductor log --flow <流程名> --result <结果> [--board <id>] [--workspace <path>] [--source <来源>] [--project <项目>]
@@ -73,7 +76,11 @@ if (!cmd || cmd === "help" || flags.help) {
 const dataDir = resolveDataDir(getStr(flags, "data-dir"));
 const storage = new BoardStorage(dataDir);
 
-if (cmd === "list") {
+if (cmd === "flows" || cmd === "history") {
+  const options = {workspace: getStr(flags, "workspace"), query: getStr(flags, "query"), category: getStr(flags, "category") as FlowCategory | undefined, limit: Number(getStr(flags, "limit")) || undefined, sources: getStr(flags, "sources")?.split(/[,;]/).map(s => s.trim()) as FlowSource[] | undefined};
+  const rows = cmd === "history" ? searchAgentHistory(dataDir, options) : listVerifiedFlows(dataDir, options).filter(r => !options.sources || options.sources.includes(r.source));
+  console.log(JSON.stringify(rows, null, 2));
+} else if (cmd === "list") {
   const boards = storage.listBoards();
   if (boards.length === 0) {
     console.log("暂无频道。");

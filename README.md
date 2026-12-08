@@ -121,3 +121,7 @@ npm run build
 
 - **Antigravity**：部署在 `~/.gemini/config/plugins/project-board/`，在右侧边栏 `+` 菜单选择「agy-conductor」Tab 或对 AI 说“打开本对话公告 / 同步当前进度”。
 - **Codex Desktop**：配置在 `~/.codex/config.toml` 的 `[mcp_servers.project-board]`，在对话侧边面板或全局侧边栏打开「agy-conductor」。
+
+## 已验证流程与历史反查
+执行不熟悉的构建、测试、烧录、部署流程前或首次报错时，优先调用 `search_agent_history`（query/workspace/sources/category/limit）。先返回共享已验证索引，再只读扫描 Codex、Claude、Antigravity 最近各 40 份历史；仅返回已成功命令，不执行历史命令。CLI：`agy-conductor flows --category build`、`agy-conductor history --query build --sources codex,claude`。
+安装 Codex/Antigravity 时幂等合并 PostToolUse 捕获钩子；支持 Claude Bash payload，Claude 可手动注册同一钩子。索引位于数据目录 `.verified-flows.json`，每工作区 15 条、最多 60 工作区；工作区以哈希匹配，命令绝对路径替换为 `<path>`，敏感词命令整条丢弃。路径占位符需人工补全。

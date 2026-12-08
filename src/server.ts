@@ -1,3 +1,4 @@
+import { searchAgentHistory } from "./agent-history.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -132,6 +133,12 @@ server.registerResource(
     ],
   })
 );
+
+server.registerTool("search_agent_history", {
+  title: "查询已验证流程与 CLI 历史",
+  description: "在执行不熟悉的构建/测试/烧录/部署流程前或首次报错时，优先调用此工具查询已验证流程并跨 Codex/Claude/Antigravity 历史会话反查跑通的命令。路径以占位符返回，执行前需补全。",
+  inputSchema: { query: z.string().optional(), workspace: z.string().optional(), sources: z.array(z.enum(["codex", "claude", "antigravity", "cli"])).optional(), category: z.enum(["build", "test", "flash", "deploy", "script", "recovered"]).optional(), limit: z.number().int().min(1).max(100).optional() },
+}, async (options) => { const flows = searchAgentHistory(dataDir, options); return {content: [{type: "text", text: JSON.stringify(flows)}], structuredContent: {flows}}; });
 
 // 1. Primary UI entrypoint tool (model + host entrypoints)
 server.registerTool(
