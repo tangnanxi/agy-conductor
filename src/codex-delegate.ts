@@ -1,12 +1,42 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
-import { extractBoardContext, type Board } from "./storage.js";
+import { execFileSync, fork, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { BoardStorage, extractBoardContext, type Board } from "./storage.js";
+import { listVerifiedFlows, safeCommand } from "./verified-flows.js";
 
 export type CodexContextMode = "blind" | "standard" | "full";
 
 export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
+
+export type CodexEffort = "low" | "medium" | "high";
+export type CodexRunMode = "sync" | "async";
+export type WorkerRunStatus = "running" | "review_pending" | "failed" | "timed_out";
+
+export interface WorkerRunRecord {
+  runId: string;
+  worker: string;
+  sessionId?: string;
+  boardId?: string;
+  workspace: string;
+  sandbox: CodexSandboxMode;
+  contextMode: CodexContextMode;
+  effort?: CodexEffort;
+  useWorktree: boolean;
+  status: WorkerRunStatus;
+  pid?: number;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  taskPreview: string;
+  summary?: string;
+  changedFiles?: string[];
+  diffStat?: string;
+  logPath: string;
+  resumedFrom?: string;
+}
 
 export interface DelegateToCodexOptions {
   task: string;
@@ -17,6 +47,14 @@ export interface DelegateToCodexOptions {
   useWorktree?: boolean;
   timeoutSec?: number;
   dryRun?: boolean;
+  mode?: CodexRunMode;
+  worker?: string;
+  resume?: boolean;
+  sessionId?: string;
+  effort?: CodexEffort;
+  onComplete?: (result: DelegateToCodexResult) => void;
+  workflow?: { conversationId?: string; conversationTitle?: string };
+
 }
 
 export interface DelegateToCodexResult {
@@ -33,6 +71,12 @@ export interface DelegateToCodexResult {
   changedFiles?: string[];
   logPath?: string;
   dryRunCommand?: string;
+  runId?: string;
+  worker?: string;
+  status?: WorkerRunStatus;
+  sessionId?: string;
+  pid?: number;
+  async?: boolean;
 }
 
 function getAugmentedEnv(): NodeJS.ProcessEnv {
@@ -81,25 +125,93 @@ export function findCodexBinary(): string | null {
   return null;
 }
 
-function pruneOldRuns(runsDir: string, keep = 30): void {
-  try {
-    const files = fs
-      .readdirSync(runsDir)
-      .filter((f) => f.endsWith(".log"))
-      .map((f) => {
-        const full = path.join(runsDir, f);
-        return { full, mtime: fs.statSync(full).mtimeMs };
-      })
-      .sort((a, b) => b.mtime - a.mtime);
-    for (const stale of files.slice(keep)) {
-      fs.unlinkSync(stale.full);
+function updateWorkers<T>(dataDir: string, update: (rows: WorkerRunRecord[]) => T): T {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const file = path.join(dataDir, ".workers.json");
+  const lock = file + ".lock";
+  const deadline = Date.now() + 2000;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      fs.mkdirSync(lock, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > 30_000) fs.rmdirSync(lock);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      if (Date.now() >= deadline) throw new Error("Worker 记录繁忙，请重试");
+      Atomics.wait(pause, 0, 0, 20);
     }
-  } catch {
-    // ignore cleanup errors
+  }
+  const temp = file + "." + randomUUID() + ".tmp";
+  try {
+    let raw = "[]";
+    try {
+      raw = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const rows: WorkerRunRecord[] = JSON.parse(raw);
+    const before = JSON.stringify(rows);
+    for (const row of rows) {
+      if (row.status !== "running" || !row.pid) continue;
+      try {
+        process.kill(row.pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+        Object.assign(row, {
+          status: "failed",
+          summary: "后台进程已退出，未留下完成记录",
+          finishedAt: new Date().toISOString(),
+          durationMs: Date.now() - Date.parse(row.startedAt),
+        });
+      }
+    }
+    const result = update(rows);
+    if (before !== JSON.stringify(rows)) {
+      fs.writeFileSync(temp, JSON.stringify(rows.slice(0, 40), null, 2), { mode: 0o600 });
+      fs.renameSync(temp, file);
+    }
+    return result;
+  } finally {
+    fs.rmSync(temp, { force: true });
+    fs.rmdirSync(lock);
   }
 }
 
-function buildCodexPrompt(board: Board | null, task: string, contextMode: CodexContextMode, sandbox: CodexSandboxMode): string {
+function saveWorker(dataDir: string, record: WorkerRunRecord): void {
+  updateWorkers(dataDir, rows => {
+    const index = rows.findIndex(row => row.runId === record.runId);
+    if (index >= 0) rows[index] = record;
+    else if (record.status === "running") rows.unshift(record);
+  });
+}
+
+export function listWorkerRuns(dataDir: string, filters: {
+  workspace?: string; boardId?: string; status?: WorkerRunStatus; limit?: number;
+} = {}): WorkerRunRecord[] {
+  const workspace = filters.workspace && path.resolve(filters.workspace);
+  return updateWorkers(dataDir, rows => rows
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+    .filter(row => (!workspace || row.workspace === workspace) &&
+      (!filters.boardId || row.boardId === filters.boardId) &&
+      (!filters.status || row.status === filters.status))
+    .slice(0, filters.limit ?? 40));
+}
+
+export function getWorkerRun(dataDir: string, filters: { runId?: string; worker?: string }): WorkerRunRecord | undefined {
+  if (!filters.runId && !filters.worker) return undefined;
+  return listWorkerRuns(dataDir).find(row =>
+    (!filters.runId || row.runId === filters.runId) && (!filters.worker || row.worker === filters.worker));
+}
+
+function buildCodexPrompt(
+  dataDir: string, workspace: string, board: Board | null, task: string,
+  contextMode: CodexContextMode, sandbox: CodexSandboxMode,
+): string {
   const sections: string[] = [
     `# 上下文模式与权限边界`,
     `当前上下文模式：${contextMode}（blind 仅客观硬事实；standard 硬事实、约定与进度；full 完整频道）。`,
@@ -112,6 +224,12 @@ function buildCodexPrompt(board: Board | null, task: string, contextMode: CodexC
       extractBoardContext(board.content, contextMode).trim(),
       `---`
     );
+  }
+  if (contextMode !== "blind") {
+    const flows = listVerifiedFlows(dataDir, { workspace, limit: 3 });
+    if (flows.length) {
+      sections.push("# 本项目已验证跑通命令（供参考）", flows.map(flow => `- ${flow.command}`).join("\n"));
+    }
   }
   sections.push(
     `# 本次委派任务`,
@@ -161,190 +279,220 @@ function extractCompactSummary(lastMessage: string, rawStdout: string, rawStderr
   return fallback;
 }
 
+interface WorkerJob {
+  dataDir: string;
+  record: WorkerRunRecord;
+  codexBin: string;
+  args: string[];
+  lastMsgPath: string;
+  prompt: string;
+  timeoutMs: number;
+  workflow?: DelegateToCodexOptions["workflow"];
+}
+
+const validSessionId = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(value);
+
+function extractSessionId(stdout: string, stderr: string): string | undefined {
+  for (const line of stdout.split(/\r?\n/)) {
+    try {
+      const event = JSON.parse(line);
+      const id = event?.thread_id ?? event?.session_id;
+      if (validSessionId(id)) return id;
+    } catch {
+      // Older versions can emit plain text alongside JSON.
+    }
+  }
+  return /^\s*session id:\s*([a-f0-9-]{36})\s*$/im.exec(stdout + "\n" + stderr)?.[1];
+}
+
+export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexResult> {
+  const { dataDir, record, codexBin, args, lastMsgPath, prompt, timeoutMs } = job;
+  const { runId, worker, logPath, workspace, sandbox, contextMode, pid } = record;
+  let stdout = "";
+  let stderr = "";
+  let timedOut = false;
+  let spawnError: string | undefined;
+  const child = spawn(codexBin, args, {
+    cwd: workspace,
+    env: getAugmentedEnv(),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  child.stdin.on("error", () => { /* The child can exit before reading its prompt. */ });
+  child.on("error", error => { spawnError = error.message; });
+  let killTimer: NodeJS.Timeout | undefined;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    child.kill("SIGTERM");
+    killTimer = setTimeout(() => child.kill("SIGKILL"), 5000);
+  }, timeoutMs);
+  const closed = new Promise<number | null>(resolve => child.once("close", resolve));
+  child.stdin.end(prompt, "utf8");
+  const exitCode = await closed;
+  clearTimeout(timer);
+  clearTimeout(killTimer);
+
+  let lastMessage = "";
+  try { lastMessage = fs.readFileSync(lastMsgPath, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") stderr += "\n" + String(error);
+  } finally {
+    fs.rmSync(lastMsgPath, { force: true });
+  }
+
+  const sessionId = extractSessionId(stdout, stderr) ?? record.sessionId;
+  const ok = !timedOut && exitCode === 0;
+  const status = timedOut ? "timed_out" : ok ? "review_pending" : "failed";
+  const gitInfo = sandbox !== "read-only" ? collectGitDiffSummary(workspace) : { changedFiles: [], diffStat: "" };
+  const durationMs = Date.now() - Date.parse(record.startedAt);
+  const output = extractCompactSummary(lastMessage, stdout, stderr, timedOut ? 800 : 2000);
+  const summary = timedOut ? `Codex 执行超时（>${timeoutMs / 1000}s），已终止。部分输出：\n${output}`
+    : spawnError ? `启动 Codex CLI 失败：${spawnError}` : output;
+  fs.writeFileSync(logPath, [
+    `=== agy-conductor Codex Delegation (${runId}) ===`,
+    `Time: ${record.startedAt}`,
+    `Sandbox: ${sandbox}`,
+    `ContextMode: ${contextMode}`,
+    `Board: ${record.boardId ?? "none"}`,
+    `ExitCode: ${exitCode}${timedOut ? " (TIMED OUT)" : ""}`,
+    "", "--- TASK ---", prompt.split("\n\n# 本次委派任务\n\n").at(-1)!.split("\n\n# 输出要求")[0],
+    "", "--- LAST MESSAGE ---", lastMessage || "(empty)",
+    "", "--- STDOUT ---", stdout, "", "--- STDERR ---", stderr, spawnError ?? "",
+  ].join("\n"), { mode: 0o600 });
+  saveWorker(dataDir, {
+    ...record, status, sessionId, summary, ...gitInfo, durationMs, finishedAt: new Date().toISOString(),
+  });
+
+  if (record.boardId && job.workflow) {
+    const storage = new BoardStorage(dataDir);
+    if (storage.getBoard(record.boardId)) {
+      // Serialize completion entries across detached workers.
+      updateWorkers(dataDir, () => storage.logWorkflowEvent({
+        ...job.workflow,
+        boardId: record.boardId,
+        flow: `Codex 委派：${record.taskPreview}`,
+        result: `${ok ? "⏳ 待审核" : "⚠️ 失败"} (${Math.round(durationMs / 1000)}s, contextMode: ${contextMode}) ${runId} ${safeCommand(summary.split("\n")[0])?.slice(0, 180) ?? ""}`,
+        source: "Codex",
+      }));
+    }
+  }
+  return {
+    ok, reviewRequired: ok, codexBin, workspace, sandbox, contextMode, durationMs,
+    exitCode, summary, ...gitInfo, logPath, runId, worker, status, sessionId, pid,
+  };
+}
+
 export async function delegateToCodex(
   dataDir: string,
   board: Board | null,
-  opts: DelegateToCodexOptions
+  opts: DelegateToCodexOptions,
 ): Promise<DelegateToCodexResult> {
   const start = Date.now();
-  const sandbox: CodexSandboxMode = opts.sandbox || "workspace-write";
-  const contextMode: CodexContextMode = opts.contextMode ?? (sandbox === "read-only" ? "blind" : "standard");
+  const workspace = path.resolve(opts.workspace?.trim() || board?.workspaces?.[0] ||
+    board?.projects?.find(project => project.localPath)?.localPath || process.cwd());
+  const previous = opts.resume && !opts.sessionId
+    ? listWorkerRuns(dataDir, opts.worker?.trim() ? {} : { workspace })
+      .find(row => (!opts.worker?.trim() || row.worker === opts.worker.trim()) && validSessionId(row.sessionId))
+    : undefined;
+  const sessionId = opts.sessionId ?? previous?.sessionId;
+  const sandbox = opts.sandbox ?? previous?.sandbox ?? "workspace-write";
+  const contextMode = opts.contextMode ?? (sandbox === "read-only" ? "blind" : "standard");
   if (!["blind", "standard", "full"].includes(contextMode)) throw new Error("无效的 contextMode");
-  const workspace =
-    opts.workspace?.trim() ||
-    board?.workspaces?.[0] ||
-    board?.projects?.find((p) => p.localPath)?.localPath ||
-    process.cwd();
-
+  const useWorktree = previous?.useWorktree ?? Boolean(opts.useWorktree);
+  const base = { workspace, sandbox, contextMode, reviewRequired: false };
+  const failure = (summary: string): DelegateToCodexResult => ({
+    ...base, ok: false, status: "failed", durationMs: Date.now() - start, exitCode: null, summary,
+  });
+  if ((opts.resume || opts.sessionId !== undefined) && !validSessionId(sessionId)) {
+    return failure("未找到有效的 Codex sessionId，请先启动会话或显式提供 sessionId。");
+  }
   const codexBin = findCodexBinary();
-  if (!codexBin) {
-    return {
-      ok: false,
-      reviewRequired: false,
-      workspace,
-      sandbox,
-      contextMode,
-      durationMs: Date.now() - start,
-      exitCode: null,
-      summary:
-        "未在本机找到 codex CLI。请安装 Codex CLI（或 ChatGPT 桌面端），或设置环境变量 CODEX_CLI_PATH 指向 codex 可执行文件。",
-    };
-  }
+  if (!codexBin) return failure("未找到 codex CLI，请安装 Codex CLI 或设置 CODEX_CLI_PATH。");
 
+  const worker = opts.worker?.trim() || previous?.worker || path.basename(workspace) || "default";
+  dataDir = path.resolve(dataDir);
+  const runId = `codex-${randomUUID()}`;
   const runsDir = path.join(dataDir, ".runs");
-  fs.mkdirSync(runsDir, { recursive: true });
-  const runId = `codex-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const logPath = path.join(runsDir, `${runId}.log`);
-  const lastMsgPath = path.join(os.tmpdir(), `${runId}-last.txt`);
-
-  const args: string[] = [
-    "exec",
-    "-C",
-    workspace,
-    "-s",
-    sandbox,
-    "--skip-git-repo-check",
-    "-o",
-    lastMsgPath,
-  ];
-  if (opts.useWorktree) {
-    args.push("--worktree");
-  }
-  if (opts.model?.trim()) {
-    args.push("-m", opts.model.trim());
-  }
-  args.push("-"); // read prompt from stdin to avoid argv length/escaping limits
-
-  const prompt = buildCodexPrompt(board, opts.task, contextMode, sandbox);
+  const lastMsgPath = path.join(runsDir, `.${runId}-last.txt`);
+  const args = sessionId ? ["exec", "resume"] : ["exec", "-C", workspace, "-s", sandbox];
+  args.push("--skip-git-repo-check", "--json", "-o", lastMsgPath);
+  if (sessionId) args.push("-c", `sandbox_mode=${sandbox}`);
+  else if (useWorktree) args.push("--worktree");
+  if (opts.model?.trim()) args.push("-m", opts.model.trim());
+  if (opts.effort) args.push("-c", `model_reasoning_effort=${opts.effort}`);
+  if (sessionId) args.push(sessionId);
+  args.push("-");
 
   if (opts.dryRun) {
     return {
-      ok: true,
-      reviewRequired: false,
-      codexBin,
-      workspace,
-      sandbox,
-      contextMode,
-      durationMs: Date.now() - start,
-      exitCode: 0,
-      summary: `[DryRun] 已就绪：将使用 ${codexBin} 在目录 ${workspace}（sandbox: ${sandbox}, contextMode: ${contextMode}${
-        opts.useWorktree ? ", worktree 隔离" : ""
-      }）执行任务，并带入${board ? `频道「${board.title}」的 .md 上下文` : "无频道上下文"}。`,
-      dryRunCommand: `"${codexBin}" ${args.join(" ")}`,
+      ...base, ok: true, codexBin, worker, sessionId,
+      durationMs: Date.now() - start, exitCode: 0,
+      summary: `[DryRun] 将在 ${workspace} 执行 Codex（sandbox: ${sandbox}，contextMode: ${contextMode}）。`,
+      dryRunCommand: `"${codexBin}" ${args.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(" ")}`,
     };
   }
 
-  const timeoutMs = Math.max(30, Math.min(900, opts.timeoutSec ?? 300)) * 1000;
+  fs.mkdirSync(runsDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(lastMsgPath, "", { mode: 0o600 });
+  const log = fs.openSync(logPath, "wx", 0o600);
+  const record: WorkerRunRecord = {
+    runId, worker, sessionId, boardId: board?.id, workspace, sandbox, contextMode,
+    effort: opts.effort, useWorktree, status: "running", startedAt: new Date(start).toISOString(),
+    taskPreview: safeCommand(opts.task.split("\n")[0])?.slice(0, 80) || "Codex 任务",
+    logPath, resumedFrom: previous?.runId ?? sessionId,
+  };
+  const job: WorkerJob = {
+    dataDir, record, codexBin, args, lastMsgPath,
+    prompt: buildCodexPrompt(dataDir, workspace, board, opts.task, contextMode, sandbox),
+    timeoutMs: Math.max(30, Math.min(900, opts.timeoutSec ?? 300)) * 1000,
+    workflow: opts.workflow,
+  };
+  if (opts.mode !== "async") {
+    fs.closeSync(log);
+    record.pid = process.pid;
+    saveWorker(dataDir, record);
+    const result = await runCodexWorker(job);
+    opts.onComplete?.(result);
+    return result;
+  }
 
-  return new Promise<DelegateToCodexResult>((resolve) => {
-    const child = spawn(codexBin, args, {
-      cwd: workspace,
-      env: getAugmentedEnv(),
-      stdio: ["pipe", "pipe", "pipe"],
+  let child;
+  try {
+    child = fork(fileURLToPath(new URL("./cli.mjs", import.meta.url)), ["__codex-worker"], {
+      detached: true,
+      execArgv: [],
+      stdio: ["ignore", "ignore", log, "ipc"],
     });
-
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 5000);
-    }, timeoutMs);
-
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
-    });
-
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({
-        ok: false,
-        reviewRequired: false,
-        codexBin,
-        workspace,
-        sandbox,
-        contextMode,
-        durationMs: Date.now() - start,
-        exitCode: null,
-        summary: `启动 Codex CLI 失败：${err.message}`,
-      });
-    });
-
-    child.on("close", (code) => {
-      clearTimeout(timer);
-
-      let lastMessage = "";
-      try {
-        if (fs.existsSync(lastMsgPath)) {
-          lastMessage = fs.readFileSync(lastMsgPath, "utf8");
-          fs.unlinkSync(lastMsgPath);
-        }
-      } catch {
-        // ignore
-      }
-
-      const fullLog = [
-        `=== agy-conductor Codex Delegation (${runId}) ===`,
-        `Time: ${new Date().toISOString()}`,
-        `Workspace: ${workspace}`,
-        `Sandbox: ${sandbox}`,
-        `ContextMode: ${contextMode}`,
-        `Board: ${board ? `${board.title} (${board.id})` : "none"}`,
-        `ExitCode: ${code}${timedOut ? " (TIMED OUT)" : ""}`,
-        ``,
-        `--- TASK ---`,
-        opts.task,
-        ``,
-        `--- LAST MESSAGE ---`,
-        lastMessage || "(empty)",
-        ``,
-        `--- STDOUT ---`,
-        stdout,
-        ``,
-        `--- STDERR ---`,
-        stderr,
-      ].join("\n");
-
-      try {
-        fs.writeFileSync(logPath, fullLog, "utf8");
-        pruneOldRuns(runsDir, 30);
-      } catch {
-        // ignore log write failure
-      }
-
-      const ok = !timedOut && code === 0;
-      const gitInfo = sandbox !== "read-only" ? collectGitDiffSummary(workspace) : { changedFiles: [], diffStat: "" };
-      const summary = timedOut
-        ? `Codex 执行超时（>${Math.round(timeoutMs / 1000)}s），已终止。部分输出：\n${extractCompactSummary(
-            lastMessage,
-            stdout,
-            stderr,
-            800
-          )}`
-        : extractCompactSummary(lastMessage, stdout, stderr, 2000);
-
-      resolve({
-        ok,
-        reviewRequired: ok,
-        codexBin,
-        workspace,
-        sandbox,
-        contextMode,
-        durationMs: Date.now() - start,
-        exitCode: code,
-        summary,
-        ...(gitInfo.changedFiles.length > 0 ? { changedFiles: gitInfo.changedFiles } : {}),
-        ...(gitInfo.diffStat ? { diffStat: gitInfo.diffStat } : {}),
-        logPath,
-      });
-    });
-
-    child.stdin.write(prompt, "utf8");
-    child.stdin.end();
+  } finally {
+    fs.closeSync(log);
+  }
+  child.on("error", () => { /* A dead worker is reconciled on the next read. */ });
+  if (!child.pid) {
+    fs.rmSync(lastMsgPath, { force: true });
+    return failure("无法启动后台 Worker。");
+  }
+  record.pid = child.pid;
+  try {
+    saveWorker(dataDir, record);
+  } catch (error) {
+    child.kill();
+    fs.rmSync(lastMsgPath, { force: true });
+    throw error;
+  }
+  if (opts.onComplete) {
+    child.once("message", result => opts.onComplete?.({ ...(result as DelegateToCodexResult), async: true }));
+  }
+  await new Promise<void>((resolve, reject) => {
+    child.send(job, error => error ? reject(error) : resolve());
   });
+  child.channel?.unref();
+  child.unref();
+  return {
+    ...base, ok: true, codexBin, runId, worker, status: "running", sessionId, pid: record.pid,
+    async: true, durationMs: Date.now() - start, exitCode: null, logPath,
+    summary: `已启动后台 Worker「${worker}」，runId: ${runId}。`,
+  };
 }

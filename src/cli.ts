@@ -3,7 +3,10 @@ import { searchAgentHistory } from "./agent-history.js";
 import { listVerifiedFlows, type FlowCategory, type FlowSource } from "./verified-flows.js";
 import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
 import { listCloudProviders, makeCloudDocBinding, syncBoardToCloud } from "./cloud-sync.js";
-import { delegateToCodex, type CodexContextMode, type CodexSandboxMode } from "./codex-delegate.js";
+import {
+  delegateToCodex, getWorkerRun, listWorkerRuns, runCodexWorker,
+  type CodexContextMode, type CodexEffort, type CodexRunMode, type CodexSandboxMode,
+} from "./codex-delegate.js";
 
 function parseArgs(argv: string[]) {
   const positionals: string[] = [];
@@ -65,14 +68,22 @@ function printHelp() {
   agy-conductor link --board <id> --name <项目名> [--path <本机路径>] [--git <GitLab链接>] [--notes <说明>]
   agy-conductor sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>] [--mode topic --title <标题> --content-file <Markdown文件>]
   agy-conductor providers [--data-dir <dir>]
-  agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--context-mode blind|standard|full] [--model <模型>] [--dry-run]
+  agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--context-mode blind|standard|full] [--model <模型>] [--worktree] [--dry-run]
+    [--mode sync|async] [--worker <名称>] [--resume] [--session <ID>] [--effort low|medium|high]
+  agy-conductor workers [--run <ID>] [--worker <名称>] [--workspace <目录>]
 `);
 }
 
 const { positionals, flags } = parseArgs(process.argv.slice(2));
 const cmd = positionals[0];
 
-if (!cmd || cmd === "help" || flags.help) {
+if (cmd === "__codex-worker" && process.send) {
+  const job = await new Promise<Parameters<typeof runCodexWorker>[0]>(resolve => process.once("message", resolve));
+  const result = await runCodexWorker(job);
+  if (process.connected) await new Promise<void>(resolve => process.send!(result, () => resolve()));
+  if (process.connected) process.disconnect?.();
+  process.exit(0);
+} else if (!cmd || cmd === "help" || flags.help) {
   printHelp();
   process.exit(0);
 }
@@ -212,6 +223,23 @@ if (cmd === "flows" || cmd === "history") {
     if (res.docUrl) storage.addDoc(resolved.board.id, { title: getStr(flags, "title") || "专题总结", url: res.docUrl, notes: "专题云文档" });
   } else storage.setCloudDoc(resolved.board.id, makeCloudDocBinding(res, resolved.board.cloudDoc));
   console.log(res.docUrl || res.message);
+} else if (cmd === "workers") {
+  const runId = getStr(flags, "run");
+  const worker = getStr(flags, "worker");
+  const workspace = getStr(flags, "workspace");
+  if (runId) {
+    const row = workspace
+      ? listWorkerRuns(dataDir, { workspace }).find(run => run.runId === runId && (!worker || run.worker === worker))
+      : getWorkerRun(dataDir, { runId, worker });
+    if (!row) {
+      console.error("未找到匹配的 Worker 运行记录");
+      process.exit(1);
+    }
+    console.log(JSON.stringify(row, null, 2));
+  } else {
+    const rows = listWorkerRuns(dataDir, { workspace }).filter(row => !worker || row.worker === worker);
+    console.log(JSON.stringify(rows, null, 2));
+  }
 } else if (cmd === "delegate") {
   const task = getStr(flags, "task");
   if (!task) {
@@ -223,36 +251,54 @@ if (cmd === "flows" || cmd === "history") {
   const resolved = storage.resolveBoard({ boardId, workspace });
   const target =
     resolved.matchedBy === "boardId" || resolved.matchedBy === "workspace" ? resolved.board : null;
-  const sandbox = (getStr(flags, "sandbox") as CodexSandboxMode | undefined) || "workspace-write";
+  const sandbox = getStr(flags, "sandbox");
   const contextMode = getStr(flags, "context-mode", "contextMode");
   if ((flags["context-mode"] !== undefined || flags.contextMode !== undefined) &&
       (!contextMode || !["blind", "standard", "full"].includes(contextMode))) {
     console.error("--context-mode 必须为 blind、standard 或 full");
     process.exit(1);
   }
+  const mode = getStr(flags, "mode");
+  const effort = getStr(flags, "effort");
+  const sessionId = getStr(flags, "session");
+  for (const [flag, value, choices] of [
+    ["mode", mode, ["sync", "async"]],
+    ["effort", effort, ["low", "medium", "high"]],
+    ["sandbox", sandbox, ["read-only", "workspace-write", "danger-full-access"]],
+  ] as const) {
+    if (flags[flag] !== undefined && !choices.some(choice => choice === value)) {
+      console.error(`--${flag} 必须为 ${choices.join("、")}`);
+      process.exit(1);
+    }
+  }
+  if (flags.session !== undefined && !sessionId) {
+    console.error("--session 需要有效的会话 ID");
+    process.exit(1);
+  }
   const res = await delegateToCodex(storage.dataDir, target, {
     task,
     workspace,
-    sandbox,
+    sandbox: sandbox as CodexSandboxMode | undefined,
     contextMode: contextMode as CodexContextMode | undefined,
     model: getStr(flags, "model"),
+    useWorktree: Boolean(flags.worktree),
     dryRun: Boolean(flags["dry-run"] || flags.dryRun),
+    mode: mode as CodexRunMode | undefined,
+    worker: getStr(flags, "worker"),
+    resume: Boolean(flags.resume),
+    sessionId,
+    effort: effort as CodexEffort | undefined,
+    workflow: target ? {} : undefined,
   });
   if (!res.ok) {
     console.error(res.summary);
-    process.exit(1);
-  }
-  if (!flags["dry-run"] && !flags.dryRun && target) {
-    storage.logWorkflowEvent({
-      boardId: target.id,
-      workspace: res.workspace,
-      flow: `Codex 委派：${task.slice(0, 40)}`,
-      result: `[contextMode: ${res.contextMode}] ${res.summary.split("\n")[0]?.slice(0, 180) || "执行完成"}`,
-      source: "Codex",
-    });
+    process.exitCode = 1;
   }
   console.log(`contextMode: ${res.contextMode}`);
-  console.log(res.summary);
+  if (res.ok) console.log(res.summary);
+  if (res.status === "running") console.log(`查询进度：agy-conductor workers --run ${res.runId}`);
+  if (res.sessionId) console.log(`SESSION: ${res.sessionId}`);
+  if (res.dryRunCommand) console.log(res.dryRunCommand);
   if (res.logPath) console.log(`LOG: ${res.logPath}`);
 } else {
   console.error(`未知命令: ${cmd}`);

@@ -84,6 +84,12 @@ node dist/cli.mjs delegate --task "检查当前仓库结构" --sandbox read-only
 4. Antigravity 审核 Diff、亲自跑一遍构建/测试确认无误后，才向你汇报完成。
 
 > **防确认偏误（盲审模式）**：做只读 Code Review / 排查 Bug 时（`sandbox: "read-only"`），默认自动使用 `contextMode: "blind"`，只给子 Agent 喂客观硬事实，屏蔽主会话的主观猜测，避免子 Agent 顺着你的猜想编理由。
+>
+> **一主控多子会话（提速 + 共享上下文）**：`delegate_to_codex` 同时支持 **Antigravity 主控** 与 **Codex 主控**：
+> - `mode: "async"`：后台并发派发多个子会话（立即返回 `runId`，用 `action: "status" | "list"` 随时查进度与 Diff，彻底规避同步超时）；
+> - `worker: "<名>"` + `resume: true`：按角色名持久化 `session_id` 并续聊同一个子会话，免重复扫全仓；
+> - `effort: "low" | "medium" | "high"`：简单任务降档到 `low` 提速，复杂重构用 `high`；
+> - 所有 `standard`/`full` 子会话自动共享同一份频道 `.md` 与 `.verified-flows.json` 最近跑通命令。
 
 ---
 
@@ -148,8 +154,12 @@ agy-conductor list
 # 获取频道 .md 路径与可直接发给新会话的交接提示词
 agy-conductor path --board <id> --prompt
 
-# 派单给本地 Codex（支持 --sandbox read-only|workspace-write 与 --context-mode blind|standard|full）
-agy-conductor delegate --board <id> --task "审查并优化错误处理" --sandbox read-only --context-mode blind
+# 派单给本地 Codex（支持 --mode async、--worker/--resume 续聊、--effort low|medium|high 调速）
+agy-conductor delegate --board <id> --task "审查并优化错误处理" --worker audit --effort low --sandbox read-only --context-mode blind
+agy-conductor delegate --board <id> --task "继续刚才的模块补齐单测" --worker audit --resume --mode async
+
+# 查看所有后台 / 历史子会话状态与摘要
+agy-conductor workers --workspace /path/to/repo
 
 # 显式同步进度
 agy-conductor progress --board <id> --goal "完成联调" --completed "接口开发" --next "回归测试" --prompt

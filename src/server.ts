@@ -13,7 +13,7 @@ import {
   providersConfigPath,
   syncBoardToCloud,
 } from "./cloud-sync.js";
-import { delegateToCodex } from "./codex-delegate.js";
+import { delegateToCodex, getWorkerRun, listWorkerRuns } from "./codex-delegate.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = "ui://project-board/app.html";
@@ -672,7 +672,16 @@ server.registerTool(
     description:
       "由主 Agent（如 Antigravity）指挥本地 Codex CLI 非交互执行编码、重构、排查或 Code Review 任务。agy-conductor 会自动从磁盘读取当前频道 .md 上下文喂给 Codex（节省主会话 Token），执行完毕后自动把精简摘要写入「⚙️ 自动化流程记录」，完整终端日志单独保存到 ~/.project-boards/.runs/。",
     inputSchema: {
-      task: z.string().describe("要交给 Codex 执行的具体任务指令（越清晰越好）"),
+      task: z.string().optional().describe("action=run 时必填的任务指令"),
+      action: z.enum(["run", "status", "list"]).optional(),
+      mode: z.enum(["sync", "async"]).optional(),
+      worker: z.string().optional(),
+      resume: z.boolean().optional(),
+      sessionId: z.string().optional(),
+      runId: z.string().optional(),
+      effort: z.enum(["low", "medium", "high"]).optional(),
+      status: z.enum(["running", "review_pending", "failed", "timed_out"]).optional(),
+      limit: z.number().int().min(1).max(40).optional(),
       boardId: z.string().optional().describe("目标频道 ID 或标题关键词（不传时按当前对话/目录自动匹配）"),
       workspace: z.string().optional().describe("Codex 执行的目标项目本机绝对路径（不传时默认取频道关联的第一个目录）"),
       sandbox: z
@@ -690,7 +699,32 @@ server.registerTool(
     },
     _meta: UI_RESULT_META,
   },
-  async ({ task, boardId, workspace, sandbox, contextMode, model, useWorktree, timeoutSec, dryRun, conversationId, conversationTitle }) => {
+  async ({
+    task, boardId, workspace, sandbox, contextMode, model, useWorktree, timeoutSec, dryRun,
+    conversationId, conversationTitle, action = "run", mode, worker, resume, sessionId, runId, effort, status, limit,
+  }) => {
+    if (action === "status") {
+      const run = getWorkerRun(dataDir, { runId, worker });
+      if (!run) return {
+        isError: true,
+        content: [{ type: "text", text: runId || worker ? "未找到匹配的 Worker 运行记录" : "请提供 runId 或 worker" }],
+      };
+      return { content: [{ type: "text", text: JSON.stringify(run, null, 2) }], structuredContent: { run } };
+    }
+    if (action === "list") {
+      const filteredBoard = boardId ? storage.resolveBoard({ boardId }).board?.id : undefined;
+      const workers = listWorkerRuns(dataDir, { workspace, boardId: filteredBoard ?? boardId, status })
+        .filter(row => (!worker || row.worker === worker) && (!runId || row.runId === runId))
+        .slice(0, limit ?? 40)
+        .map(row => ({
+          runId: row.runId, worker: row.worker, status: row.status, sessionId: row.sessionId,
+          effort: row.effort, taskPreview: row.taskPreview, changedFiles: row.changedFiles?.length ?? 0,
+          durationMs: row.durationMs,
+        }));
+      return { content: [{ type: "text", text: JSON.stringify(workers, null, 2) }], structuredContent: { workers } };
+    }
+    if (!task?.trim()) return { isError: true, content: [{ type: "text", text: "action=run 时必须提供 task" }] };
+
     const resolved = storage.resolveBoard({ boardId, conversationId, workspace });
     const target =
       resolved.matchedBy === "boardId" ||
@@ -707,31 +741,18 @@ server.registerTool(
       model,
       useWorktree,
       timeoutSec,
-      dryRun,
+      dryRun, mode, worker, resume, sessionId, effort,
+      workflow: target ? { conversationId, conversationTitle } : undefined,
     });
 
-    let updatedBoard = target;
-    if (!dryRun && target) {
-      const compactFirstLine = result.summary
-        .split("\n")
-        .map((l) => l.replace(/^[-*#\s]+/, "").trim())
-        .filter(Boolean)
-        .slice(0, 2)
-        .join("；")
-        .slice(0, 180);
-      const statusPrefix = result.ok ? "⏳ 待审核" : "⚠️ 失败";
-      updatedBoard = storage.logWorkflowEvent({
-        boardId: target.id,
-        conversationId,
-        conversationTitle,
-        workspace: result.workspace,
-        flow: `Codex 委派：${task.trim().slice(0, 40)}`,
-        result: `${statusPrefix} (${Math.round(result.durationMs / 1000)}s, contextMode: ${result.contextMode}) ${compactFirstLine || "执行完成"}`,
-        source: "Codex",
-        project: path.basename(result.workspace),
-      });
-    }
-
+    if (result.status === "running") return {
+      content: [{
+        type: "text",
+        text: `${result.summary} 调用 delegate_to_codex，传入 action="status" 和 runId="${result.runId}" 查询。`,
+      }],
+      structuredContent: { codexDelegation: result },
+    };
+    const updatedBoard = target && !dryRun && result.runId ? storage.getBoard(target.id) : null;
     const snapshot = buildSnapshot({
       boardId: updatedBoard?.id,
       conversationId,
@@ -740,11 +761,12 @@ server.registerTool(
     });
 
     const textLines = [
-      `${result.ok ? "⏳" : "❌"} Codex 执行${result.ok ? "完毕（待主 Agent 审核验收）" : "失败"}（耗时 ${Math.round(
+      `${dryRun && result.ok ? "Codex 命令预览" : result.ok ? "⏳ Codex 执行完毕（待主 Agent 审核验收）" : "❌ Codex 执行失败"}（耗时 ${Math.round(
         result.durationMs / 1000
       )}s，目录：${result.workspace}，sandbox：${result.sandbox}，contextMode：${result.contextMode}${useWorktree ? "，worktree 隔离" : ""}）`,
-      updatedBoard ? `已记录待审状态到频道「${updatedBoard.title}」：${updatedBoard.filePath}` : "",
+      updatedBoard ? `已记录执行状态到频道「${updatedBoard.title}」：${updatedBoard.filePath}` : "",
       result.logPath ? `完整执行日志：${result.logPath}` : "",
+      result.sessionId ? `会话 ID：${result.sessionId}` : "",
       result.dryRunCommand ? `预览命令：${result.dryRunCommand}` : "",
       result.changedFiles && result.changedFiles.length > 0
         ? `\n### 变更文件清单 (git status)\n${result.changedFiles.map((f) => `- ${f}`).join("\n")}`
