@@ -40,6 +40,13 @@ Antigravity SessionStart 自动按工作区精确匹配频道，注入公告硬�
 - 先读取该 `.md` 文件对齐全部提炼上下文（项目公告、关联项目、当前进度、流程记录）。
 - 顺手执行 CLI `agy-conductor bind --board <id> --conversation <会话ID> --workspace <目录>` 将当前新会话绑定到该频道，确保后续进度与流程记录无缝回写到同一份 `.md`。
 
+## 主从分工与委派
+
+当前会话入口是主 Agent，仅负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。编写长文档（README、技术方案、交接或 API 文档）、全仓扫描、批量编码、重构、补单测和深度审计均优先通过 `delegate_to_codex` 派给被控 CLI。
+
+大任务用 `mode: "async"`，独立任务可并发派发，凭 `runId` 和 `action: "status"` 查询进度。续聊时传同一 `worker` 和 `resume: true`，按复杂度选 `effort: "low" | "medium" | "high"`。子 Agent 执行完毕只交付待审核结果，由主 Agent 核对 Diff 和验证结果后验收。
+
+
 ## 四层记忆、按项 Upsert 与盲审
 
 - **📌 项目公告**：客观硬事实，内含关联项目与参考文档；`upsertFacts` 接收键值对象或 `{key,value}` 数组，按 Key 忽略大小写和中英文冒号原位更新，新项追加，未提及项保留；`removeFacts` 显式删除。

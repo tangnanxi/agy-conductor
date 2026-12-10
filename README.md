@@ -73,6 +73,8 @@ node dist/cli.mjs delegate --task "检查当前仓库结构" --sandbox read-only
 ## 装完怎么用？（4 个高频场景）
 
 ### 场景 1：让 Antigravity 指挥 Codex 写代码，主 Agent 把关审核
+为节省主会话 Token，主 Agent（当前会话入口）仅负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。写长文档（如 README、技术方案）、全仓扫描、批量编码、重构、补单测与深度审计均优先派给 Codex CLI，最终由主 Agent 验收。
+
 不用自己切到 Codex 窗口，直接在 Antigravity 对话里说：
 
 > 「让 Codex 帮我重构 `src/auth` 并补齐单测，跑完由你审核 Diff 和构建。」

@@ -670,7 +670,7 @@ server.registerTool(
   {
     title: "委派任务给本地 Codex CLI 自动执行并回写 agy-conductor",
     description:
-      "由主 Agent（如 Antigravity）指挥本地 Codex CLI 非交互执行编码、重构、排查或 Code Review 任务。agy-conductor 会自动从磁盘读取当前频道 .md 上下文喂给 Codex（节省主会话 Token），执行完毕后自动把精简摘要写入「⚙️ 自动化流程记录」，完整终端日志单独保存到 ~/.project-boards/.runs/。",
+      '主 Agent（当前会话入口）仅负责需求对齐、拆解派单、Diff 与质量审核、精简汇报。长文档、全仓扫描、批量编码、重构、补单测与深度审计优先委派给本地 Codex CLI。大任务用 mode="async"，按复杂度选 effort="low"|"medium"|"high"。自动读取频道上下文、记录摘要并单独保存完整日志。执行结果须由主 Agent 验收。',
     inputSchema: {
       task: z.string().optional().describe("action=run 时必填的任务指令"),
       action: z.enum(["run", "status", "list"]).optional(),

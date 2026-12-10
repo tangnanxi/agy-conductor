@@ -41,12 +41,13 @@ Antigravity SessionStart 自动按工作区精确匹配频道，注入公告硬�
 - 顺手执行 CLI `agy-conductor bind --board <id> --conversation <会话ID> --workspace <目录>` 将当前新会话绑定到该频道，确保后续进度与流程记录无缝回写到同一份 `.md`。
 
 ### 5. 指挥 Codex 执行 + Antigravity 强制审核验收（禁止纯 Codex 闭环）
-当用户说“让 Codex 去改 / 派给 Codex / 叫 Codex review / 交给 Codex 跑测试”时：
+当前会话入口是主 Agent，仅负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。编写长文档（README、技术方案、交接或 API 文档）、全仓扫描、批量编码、重构、补单测和深度审计均优先派给被控 CLI。大任务用 `mode: "async"`，按复杂度选 `effort: "low" | "medium" | "high"`。
+
 - **派活**：调用 `delegate_to_codex`，传入清晰精简的 `task`、`boardId`（或当前 `conversationId`）、`workspace`、`sandbox`（改代码用 `workspace-write`，纯 Review 用 `read-only`）以及并行隔离时传 `useWorktree: true`。
-- **强制审核闭环（CRITICAL）**：`delegate_to_codex` 返回的状态只是 `⏳ 待审核`，**严禁直接把 Codex 的摘要当成最终完成结果转述给用户**！主 Agent（Antigravity）必须完成以下 3 步验收：
+- **强制审核验收**：子 Agent 执行成功后仅交付待审核结果。主 Agent 必须完成以下 3 步验收：
   1. **审 Diff**：查看返回的变更文件清单与关键改动（必要时读改过的文件或 `git diff`），确认没有越界改动、安全隐患或风格偏差。
   2. **亲测验证**：亲自执行构建/测试或核对关键输出。
-  3. **定夺放行**：审核通过后再调用 `sync_context_progress` 盖章定稿并向用户汇报；若不通过，由 Antigravity 亲自微调修复或明确指出问题打回给 Codex 重做。
+  3. **定夺放行**：审核通过后调用 `sync_context_progress` 同步结论并向用户精简汇报。未通过则列明问题，交回 Codex 修正后复审。
 
 ## 四层记忆、按项 Upsert 与盲审
 
