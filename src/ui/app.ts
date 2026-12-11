@@ -4,6 +4,8 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
+import { formatBytes, formatMeasuredTokens, formatQuotaSummary, type TokenStatsSummary } from "../token-format.js";
+
 interface ConversationBinding {
   id: string;
   title?: string;
@@ -71,6 +73,7 @@ interface Snapshot {
   revision: string;
   boards: BoardMeta[];
   activeBoard: Board | null;
+  tokenStats?: TokenStatsSummary;
   cloudProviders?: CloudProviderInfo[];
   cloudSuggestions?: CloudSuggestion[];
   providersConfigPath?: string;
@@ -895,6 +898,11 @@ function renderHeaderAndBody() {
   }
 
   const wsLabel = board.workspaces.length > 0 ? shortWorkspaceName(board.workspaces[0]) : "";
+  const stats = state.tokenStats;
+  const statsLine = stats && [
+    stats.runCount > 0 && `Codex ${stats.runCount} 次 · ${formatMeasuredTokens(stats)} · 日志 ${formatBytes(stats.rawLogBytes)} → ${formatBytes(stats.summaryBytes)}`,
+    formatQuotaSummary(stats),
+  ].filter(Boolean).join(" · ");
   const suggestionCount = (state.cloudSuggestions || []).length;
 
   const convChips = board.conversations
@@ -953,6 +961,8 @@ function renderHeaderAndBody() {
       </div>
       <button id="toggleDetailsBtn" class="meta-link" style="flex-shrink:0">${showDetails ? "收起 ▴" : "详情 ▾"}</button>
     </div>
+
+    ${statsLine ? `<div class="meta-strip">${escapeHtml(statsLine)}</div>` : ""}
 
     <div id="detailsPanel" class="details-panel${showDetails ? " open" : ""}">
       <div class="details-row">
@@ -1596,6 +1606,7 @@ async function syncNow(force = false) {
         revision: sc.revision || state.revision,
         boards: sc.boards,
         activeBoard: sc.activeBoard ?? null,
+        tokenStats: sc.tokenStats,
         cloudProviders: sc.cloudProviders ?? state.cloudProviders,
         cloudSuggestions: sc.cloudSuggestions ?? state.cloudSuggestions,
         providersConfigPath: sc.providersConfigPath ?? state.providersConfigPath,

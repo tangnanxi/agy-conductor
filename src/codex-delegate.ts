@@ -6,6 +6,10 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { BoardStorage, extractBoardContext, type Board } from "./storage.js";
 import { listVerifiedFlows, safeCommand } from "./verified-flows.js";
+import {
+  computeQuotaDelta, parseCodexTokenUsage, readLatestCodexQuota, recordTokenStat, tokenStatIdentifier,
+  type CodexQuotaDelta, type TokenUsage,
+} from "./token-stats.js";
 
 export type CodexContextMode = "blind" | "standard" | "full";
 
@@ -20,6 +24,7 @@ export interface WorkerRunRecord {
   worker: string;
   sessionId?: string;
   boardId?: string;
+  conversationKey?: string;
   workspace: string;
   sandbox: CodexSandboxMode;
   contextMode: CodexContextMode;
@@ -30,6 +35,10 @@ export interface WorkerRunRecord {
   startedAt: string;
   finishedAt?: string;
   durationMs?: number;
+  usage?: TokenUsage;
+  quota?: CodexQuotaDelta;
+  rawLogBytes?: number;
+  summaryBytes?: number;
   taskPreview: string;
   summary?: string;
   changedFiles?: string[];
@@ -65,6 +74,10 @@ export interface DelegateToCodexResult {
   sandbox: CodexSandboxMode;
   contextMode: CodexContextMode;
   durationMs: number;
+  usage?: TokenUsage;
+  quota?: CodexQuotaDelta;
+  rawLogBytes?: number;
+  summaryBytes?: number;
   exitCode: number | null;
   summary: string;
   diffStat?: string;
@@ -313,6 +326,8 @@ export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexRes
   let stderr = "";
   let timedOut = false;
   let spawnError: string | undefined;
+  const beforeQuota = readLatestCodexQuota();
+  const quotaStart = Date.now();
   const child = spawn(codexBin, args, {
     cwd: workspace,
     env: getAugmentedEnv(),
@@ -343,6 +358,7 @@ export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexRes
   }
 
   const sessionId = extractSessionId(stdout, stderr) ?? record.sessionId;
+  const afterQuota = readLatestCodexQuota(undefined, sessionId, quotaStart);
   const ok = !timedOut && exitCode === 0;
   const status = timedOut ? "timed_out" : ok ? "review_pending" : "failed";
   const gitInfo = sandbox !== "read-only" ? collectGitDiffSummary(workspace) : { changedFiles: [], diffStat: "" };
@@ -350,7 +366,7 @@ export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexRes
   const output = extractCompactSummary(lastMessage, stdout, stderr, timedOut ? 800 : 2000);
   const summary = timedOut ? `Codex 执行超时（>${timeoutMs / 1000}s），已终止。部分输出：\n${output}`
     : spawnError ? `启动 Codex CLI 失败：${spawnError}` : output;
-  fs.writeFileSync(logPath, [
+  const logContent = [
     `=== agy-conductor Codex Delegation (${runId}) ===`,
     `Time: ${record.startedAt}`,
     `Sandbox: ${sandbox}`,
@@ -360,9 +376,21 @@ export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexRes
     "", "--- TASK ---", prompt.split("\n\n# 本次委派任务\n\n").at(-1)!.split("\n\n# 输出要求")[0],
     "", "--- LAST MESSAGE ---", lastMessage || "(empty)",
     "", "--- STDOUT ---", stdout, "", "--- STDERR ---", stderr, spawnError ?? "",
-  ].join("\n"), { mode: 0o600 });
+  ].join("\n");
+  fs.writeFileSync(logPath, logContent, { mode: 0o600 });
+  const metrics = {
+    quota: computeQuotaDelta(beforeQuota, afterQuota),
+    usage: parseCodexTokenUsage(stdout, stderr),
+    rawLogBytes: Buffer.byteLength(logContent, "utf8"),
+    summaryBytes: Buffer.byteLength(summary, "utf8"),
+  };
+  const finishedAt = new Date().toISOString();
+  recordTokenStat(dataDir, {
+    runId, worker, boardId: record.boardId, conversationId: job.workflow?.conversationId,
+    workspace, sandbox, contextMode, effort: record.effort, ok, durationMs, recordedAt: finishedAt, ...metrics,
+  });
   saveWorker(dataDir, {
-    ...record, status, sessionId, summary, ...gitInfo, durationMs, finishedAt: new Date().toISOString(),
+    ...record, status, sessionId, summary, ...gitInfo, ...metrics, durationMs, finishedAt,
   });
 
   if (record.boardId && job.workflow) {
@@ -380,7 +408,7 @@ export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexRes
   }
   return {
     ok, reviewRequired: ok, codexBin, workspace, sandbox, contextMode, durationMs,
-    exitCode, summary, ...gitInfo, logPath, runId, worker, status, sessionId, pid,
+    exitCode, summary, ...gitInfo, ...metrics, logPath, runId, worker, status, sessionId, pid,
   };
 }
 
@@ -440,6 +468,7 @@ export async function delegateToCodex(
   const log = fs.openSync(logPath, "wx", 0o600);
   const record: WorkerRunRecord = {
     runId, worker, sessionId, boardId: board?.id, workspace, sandbox, contextMode,
+    conversationKey: opts.workflow?.conversationId && tokenStatIdentifier(opts.workflow.conversationId),
     effort: opts.effort, useWorktree, status: "running", startedAt: new Date(start).toISOString(),
     taskPreview: safeCommand(opts.task.split("\n")[0])?.slice(0, 80) || "Codex 任务",
     logPath, resumedFrom: previous?.runId ?? sessionId,

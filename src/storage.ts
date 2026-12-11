@@ -1028,7 +1028,7 @@ export class BoardStorage {
         // Ignore concurrent delete
       }
     }
-    for (const metaFile of [".active-session.json", ".session-suggestions.json"]) {
+    for (const metaFile of [".active-session.json", ".session-suggestions.json", ".token-stats.json"]) {
       try {
         const full = path.join(this.dataDir, metaFile);
         if (fs.existsSync(full)) {

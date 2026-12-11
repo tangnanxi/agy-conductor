@@ -8,6 +8,9 @@ import {
   type CodexContextMode, type CodexEffort, type CodexRunMode, type CodexSandboxMode,
 } from "./codex-delegate.js";
 
+import { summarizeTokenStats, formatBytes } from "./token-stats.js";
+import { formatMeasuredTokens, formatQuotaSummary } from "./token-format.js";
+
 function parseArgs(argv: string[]) {
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
@@ -70,6 +73,7 @@ function printHelp() {
   agy-conductor providers [--data-dir <dir>]
   agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--context-mode blind|standard|full] [--model <模型>] [--worktree] [--dry-run]
     [--mode sync|async] [--worker <名称>] [--resume] [--session <ID>] [--effort low|medium|high]
+  agy-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json] [--data-dir <dir>]
   agy-conductor workers [--run <ID>] [--worker <名称>] [--workspace <目录>]
 `);
 }
@@ -223,6 +227,25 @@ if (cmd === "flows" || cmd === "history") {
     if (res.docUrl) storage.addDoc(resolved.board.id, { title: getStr(flags, "title") || "专题总结", url: res.docUrl, notes: "专题云文档" });
   } else storage.setCloudDoc(resolved.board.id, makeCloudDocBinding(res, resolved.board.cloudDoc));
   console.log(res.docUrl || res.message);
+} else if (cmd === "stats") {
+  for (const key of ["board", "conversation", "worker", "workspace", "days"]) {
+    if (flags[key] !== undefined && !getStr(flags, key)) throw new Error(`--${key} 需要参数`);
+  }
+  const days = flags.days === undefined ? undefined : Number(getStr(flags, "days"));
+  if (days !== undefined && (!Number.isFinite(days) || days <= 0)) throw new Error("--days 需要正数");
+  const stats = summarizeTokenStats(dataDir, {
+    boardId: getStr(flags, "board"), conversationId: getStr(flags, "conversation"),
+    worker: getStr(flags, "worker"), workspace: getStr(flags, "workspace"), days,
+  });
+  if (flags.json) console.log(JSON.stringify(stats, null, 2));
+  else {
+    console.log(`Codex 派单 ${stats.runCount} 次（成功 ${stats.okCount}，失败 ${stats.failedCount}），耗时 ${stats.totalDurationMs} ms`);
+    console.log(`${formatMeasuredTokens(stats)} · 日志 ${formatBytes(stats.rawLogBytes)} → ${formatBytes(stats.summaryBytes)}`);
+    const quota = formatQuotaSummary(stats);
+    const resetsAt = stats.latestQuota?.resetsAt;
+    const reset = resetsAt === undefined ? "" : ` · 重置时间 ${new Date(resetsAt * 1000).toLocaleString("zh-CN", { timeZoneName: "short" })}`;
+    console.log([stats.quotaMeasuredRuns ? "" : "额度累计消耗暂无实测", quota].filter(Boolean).join(" · ") + reset);
+  }
 } else if (cmd === "workers") {
   const runId = getStr(flags, "run");
   const worker = getStr(flags, "worker");

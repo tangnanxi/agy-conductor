@@ -163,6 +163,9 @@ agy-conductor delegate --board <id> --task "继续刚才的模块补齐单测" -
 # 查看所有后台 / 历史子会话状态与摘要
 agy-conductor workers --workspace /path/to/repo
 
+# 汇总最近保留的 200 次已完成派单，可组合筛选；Token 仅累计有 usage 的派单
+agy-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json]
+
 # 显式同步进度
 agy-conductor progress --board <id> --goal "完成联调" --completed "接口开发" --next "回归测试" --prompt
 

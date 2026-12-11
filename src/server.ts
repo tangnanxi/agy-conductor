@@ -15,6 +15,9 @@ import {
 } from "./cloud-sync.js";
 import { delegateToCodex, getWorkerRun, listWorkerRuns } from "./codex-delegate.js";
 
+import { summarizeTokenStats, formatBytes, formatTokenCount, tokenStatIdentifier, type CodexQuotaDelta, type TokenUsage } from "./token-stats.js";
+import { formatMeasuredTokens, quotaWindowLabel, remainingQuotaPercent } from "./token-format.js";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_URI = "ui://project-board/app.html";
 
@@ -64,6 +67,7 @@ function buildSnapshot(opts: SnapshotOptions = {}) {
     revision: storage.getRevision(),
     boards,
     activeBoard: resolved.board,
+    tokenStats: resolved.board ? summarizeTokenStats(dataDir, { boardId: resolved.board.id }) : undefined,
     cloudProviders: listCloudProviders(storage.dataDir),
     cloudSuggestions: storage.readSessionSuggestions(effectiveConversationId),
     providersConfigPath: providersConfigPath(storage.dataDir),
@@ -665,6 +669,41 @@ if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
   }
 );
 
+function delegationStatsLine(
+  run: { usage?: TokenUsage; quota?: CodexQuotaDelta; rawLogBytes?: number; summaryBytes?: number; status?: string },
+  conversationKey?: string, boardId?: string,
+): string {
+  const usage = run.usage;
+  const parts = [];
+  if (usage) {
+    const details = [
+      ["in", usage.inputTokens], ["cached", usage.cachedInputTokens], ["out", usage.outputTokens],
+    ] as const;
+    const breakdown = details.flatMap(([key, value]) => value === undefined ? [] : [`${key} ${formatTokenCount(value)}`]);
+    parts.push(`Codex 实耗 ${formatTokenCount(usage.totalTokens)} tokens${breakdown.length ? `（${breakdown.join(" / ")}）` : ""}`);
+  } else {
+    parts.push(run.status === "running" ? "Codex 运行中，待返回 usage" : "Codex 未返回 usage");
+  }
+  if (run.rawLogBytes !== undefined && run.summaryBytes !== undefined) {
+    parts.push(`日志 ${formatBytes(run.rawLogBytes)} → ${formatBytes(run.summaryBytes)}`);
+  } else {
+    parts.push(run.status === "running" ? "日志待完成" : "日志字节未记录");
+  }
+  if (run.quota) {
+    const { beforeUsedPercent, afterUsedPercent, deltaPercent, windowMinutes } = run.quota;
+    const label = quotaWindowLabel(windowMinutes);
+    const remaining = `剩余 ${remainingQuotaPercent(afterUsedPercent)}%`;
+    parts.push(beforeUsedPercent !== undefined && deltaPercent !== undefined
+      ? `${label} ${beforeUsedPercent}% → ${afterUsedPercent}%（+${deltaPercent} 个百分点，${remaining}）`
+      : `当前${label}已用 ${afterUsedPercent}%（${remaining}）`);
+  }
+  if (conversationKey || boardId) {
+    const stats = summarizeTokenStats(dataDir, conversationKey ? { conversationKey } : { boardId }, false);
+    parts.push(`${conversationKey ? "本会话" : "本频道"}累计 ${stats.runCount} 次，${formatMeasuredTokens(stats)}`);
+  }
+  return parts.join(" · ");
+}
+
 server.registerTool(
   "delegate_to_codex",
   {
@@ -709,7 +748,7 @@ server.registerTool(
         isError: true,
         content: [{ type: "text", text: runId || worker ? "未找到匹配的 Worker 运行记录" : "请提供 runId 或 worker" }],
       };
-      return { content: [{ type: "text", text: JSON.stringify(run, null, 2) }], structuredContent: { run } };
+      return { content: [{ type: "text", text: JSON.stringify(run, null, 2) + "\n" + delegationStatsLine(run, run.conversationKey, run.boardId) }], structuredContent: { run } };
     }
     if (action === "list") {
       const filteredBoard = boardId ? storage.resolveBoard({ boardId }).board?.id : undefined;
@@ -733,6 +772,7 @@ server.registerTool(
         ? resolved.board
         : null;
 
+    const conversationKey = conversationId && tokenStatIdentifier(conversationId);
     const result = await delegateToCodex(storage.dataDir, target, {
       task,
       workspace,
@@ -742,13 +782,13 @@ server.registerTool(
       useWorktree,
       timeoutSec,
       dryRun, mode, worker, resume, sessionId, effort,
-      workflow: target ? { conversationId, conversationTitle } : undefined,
+      workflow: { conversationId, conversationTitle },
     });
 
     if (result.status === "running") return {
       content: [{
         type: "text",
-        text: `${result.summary} 调用 delegate_to_codex，传入 action="status" 和 runId="${result.runId}" 查询。`,
+        text: `${result.summary} 调用 delegate_to_codex，传入 action="status" 和 runId="${result.runId}" 查询。\n${delegationStatsLine(result, conversationKey, target?.id)}`,
       }],
       structuredContent: { codexDelegation: result },
     };
@@ -775,6 +815,7 @@ server.registerTool(
       ``,
       `### Codex 执行摘要`,
       result.summary,
+      !dryRun && result.runId ? delegationStatsLine(result, conversationKey, target?.id) : "",
       result.reviewRequired
         ? `\n> ⚠️ **主 Agent 必做验收**：请先核查上述改动文件/Diff 并亲自跑一遍构建或验证，确认无误后再定稿并向用户汇报。`
         : "",
