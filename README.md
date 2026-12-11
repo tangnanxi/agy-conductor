@@ -89,6 +89,7 @@ node dist/cli.mjs delegate --task "检查当前仓库结构" --sandbox read-only
 >
 > **一主控多子会话（提速 + 共享上下文）**：`delegate_to_codex` 同时支持 **Antigravity 主控** 与 **Codex 主控**：
 > - `mode: "async"`：后台并发派发多个子会话（立即返回 `runId`，用 `action: "status" | "list"` 随时查进度与 Diff，彻底规避同步超时）；
+> - `--fork --session <UUID或线程名>` 从目标会话创建分支。续聊时默认 `--on-busy block`，检测到运行中的 Worker 或活跃会话日志就停止。使用 `--resume --on-busy fork` 可在遇忙时自动分叉，并行改代码时搭配 `--worktree`。
 > - `worker: "<名>"` + `resume: true`：按角色名持久化 `session_id` 并续聊同一个子会话，免重复扫全仓；
 > - `effort: "low" | "medium" | "high"`：简单任务降档到 `low` 提速，复杂重构用 `high`；
 > - 所有 `standard`/`full` 子会话自动共享同一份频道 `.md` 与 `.verified-flows.json` 最近跑通命令。

@@ -51,7 +51,7 @@ export interface TokenStatRecord {
 }
 
 // Rollouts can be large. Read blocks backwards and join only lines spanning blocks.
-function* reverseRolloutLines(fd: number): Generator<Buffer> {
+export function* reverseRolloutLines(fd: number): Generator<Buffer> {
   let position = fs.fstatSync(fd).size;
   const fragments: Buffer[] = [];
   while (position > 0) {
@@ -95,10 +95,7 @@ function latestQuotaInFile(file: string, since?: number): CodexQuotaWindow | und
   }
 }
 
-export function readLatestCodexQuota(
-  sessionsRoot = path.join(os.homedir(), ".codex", "sessions"), sessionId?: string, since?: number,
-): CodexQuotaWindow | undefined {
-  const candidates: { file: string; mtime: number; matches: boolean }[] = [];
+export function* rolloutFiles(sessionsRoot: string, sessionId?: string): Generator<string> {
   const dirs = [sessionsRoot];
   while (dirs.length) {
     const dir = dirs.pop()!;
@@ -108,14 +105,21 @@ export function readLatestCodexQuota(
       const file = path.join(dir, entry.name);
       if (entry.isDirectory()) dirs.push(file);
       if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
-      const matches = Boolean(sessionId && entry.name.includes(sessionId));
-      // A worker's post-run sample must belong to its session when the ID is known.
-      if (since !== undefined && sessionId && !matches) continue;
-      try {
-        const mtime = fs.statSync(file).mtimeMs;
-        if (since === undefined || Math.ceil(mtime) >= since) candidates.push({ file, mtime, matches });
-      } catch { /* The rollout may have been removed during traversal. */ }
+      if (!sessionId || entry.name.includes(sessionId)) yield file;
     }
+  }
+}
+
+export function readLatestCodexQuota(
+  sessionsRoot = path.join(os.homedir(), ".codex", "sessions"), sessionId?: string, since?: number,
+): CodexQuotaWindow | undefined {
+  const candidates: { file: string; mtime: number; matches: boolean }[] = [];
+  for (const file of rolloutFiles(sessionsRoot, since !== undefined ? sessionId : undefined)) {
+    const matches = Boolean(sessionId && path.basename(file).includes(sessionId));
+    try {
+      const mtime = fs.statSync(file).mtimeMs;
+      if (since === undefined || Math.ceil(mtime) >= since) candidates.push({ file, mtime, matches });
+    } catch { /* The rollout may have been removed during traversal. */ }
   }
   candidates.sort((a, b) => Number(b.matches) - Number(a.matches) || b.mtime - a.mtime);
   for (const { file } of candidates.slice(0, 15)) {

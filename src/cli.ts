@@ -5,7 +5,7 @@ import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
 import { listCloudProviders, makeCloudDocBinding, syncBoardToCloud } from "./cloud-sync.js";
 import {
   delegateToCodex, getWorkerRun, listWorkerRuns, runCodexWorker,
-  type CodexContextMode, type CodexEffort, type CodexRunMode, type CodexSandboxMode,
+  type CodexContextMode, type CodexEffort, type CodexOnBusy, type CodexRunMode, type CodexSandboxMode,
 } from "./codex-delegate.js";
 
 import { summarizeTokenStats, formatBytes } from "./token-stats.js";
@@ -72,7 +72,7 @@ function printHelp() {
   agy-conductor sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>] [--mode topic --title <标题> --content-file <Markdown文件>]
   agy-conductor providers [--data-dir <dir>]
   agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--context-mode blind|standard|full] [--model <模型>] [--worktree] [--dry-run]
-    [--mode sync|async] [--worker <名称>] [--resume] [--session <ID>] [--effort low|medium|high]
+    [--mode sync|async] [--worker <名称>] [--resume | --fork] [--session <ID或线程名>] [--on-busy block|fork] [--effort low|medium|high]
   agy-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json] [--data-dir <dir>]
   agy-conductor workers [--run <ID>] [--worker <名称>] [--workspace <目录>]
 `);
@@ -282,9 +282,11 @@ if (cmd === "flows" || cmd === "history") {
     process.exit(1);
   }
   const mode = getStr(flags, "mode");
+  const onBusy = getStr(flags, "on-busy");
   const effort = getStr(flags, "effort");
   const sessionId = getStr(flags, "session");
   for (const [flag, value, choices] of [
+    ["on-busy", onBusy, ["block", "fork"]],
     ["mode", mode, ["sync", "async"]],
     ["effort", effort, ["low", "medium", "high"]],
     ["sandbox", sandbox, ["read-only", "workspace-write", "danger-full-access"]],
@@ -304,11 +306,13 @@ if (cmd === "flows" || cmd === "history") {
     sandbox: sandbox as CodexSandboxMode | undefined,
     contextMode: contextMode as CodexContextMode | undefined,
     model: getStr(flags, "model"),
-    useWorktree: Boolean(flags.worktree),
+    useWorktree: flags.worktree === undefined ? undefined : Boolean(flags.worktree),
     dryRun: Boolean(flags["dry-run"] || flags.dryRun),
     mode: mode as CodexRunMode | undefined,
     worker: getStr(flags, "worker"),
     resume: Boolean(flags.resume),
+    fork: Boolean(flags.fork),
+    onBusy: onBusy as CodexOnBusy | undefined,
     sessionId,
     effort: effort as CodexEffort | undefined,
     workflow: target ? {} : undefined,

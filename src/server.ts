@@ -716,6 +716,8 @@ server.registerTool(
       mode: z.enum(["sync", "async"]).optional(),
       worker: z.string().optional(),
       resume: z.boolean().optional(),
+      fork: z.boolean().optional().describe("从目标会话分叉，与 resume 互斥"),
+      onBusy: z.enum(["block", "fork"]).optional().describe("续聊遇忙时默认阻止，fork 可自动分叉"),
       sessionId: z.string().optional(),
       runId: z.string().optional(),
       effort: z.enum(["low", "medium", "high"]).optional(),
@@ -740,7 +742,7 @@ server.registerTool(
   },
   async ({
     task, boardId, workspace, sandbox, contextMode, model, useWorktree, timeoutSec, dryRun,
-    conversationId, conversationTitle, action = "run", mode, worker, resume, sessionId, runId, effort, status, limit,
+    conversationId, conversationTitle, action = "run", mode, worker, resume, fork, onBusy, sessionId, runId, effort, status, limit,
   }) => {
     if (action === "status") {
       const run = getWorkerRun(dataDir, { runId, worker });
@@ -756,7 +758,7 @@ server.registerTool(
         .filter(row => (!worker || row.worker === worker) && (!runId || row.runId === runId))
         .slice(0, limit ?? 40)
         .map(row => ({
-          runId: row.runId, worker: row.worker, status: row.status, sessionId: row.sessionId,
+          runId: row.runId, worker: row.worker, status: row.status, sessionId: row.sessionId, forkedFrom: row.forkedFrom,
           effort: row.effort, taskPreview: row.taskPreview, changedFiles: row.changedFiles?.length ?? 0,
           durationMs: row.durationMs,
         }));
@@ -781,7 +783,7 @@ server.registerTool(
       model,
       useWorktree,
       timeoutSec,
-      dryRun, mode, worker, resume, sessionId, effort,
+      dryRun, mode, worker, resume, fork, onBusy, sessionId, effort,
       workflow: { conversationId, conversationTitle },
     });
 

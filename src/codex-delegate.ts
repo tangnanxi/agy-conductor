@@ -8,7 +8,7 @@ import { BoardStorage, extractBoardContext, type Board } from "./storage.js";
 import { listVerifiedFlows, safeCommand } from "./verified-flows.js";
 import {
   computeQuotaDelta, parseCodexTokenUsage, readLatestCodexQuota, recordTokenStat, tokenStatIdentifier,
-  type CodexQuotaDelta, type TokenUsage,
+  reverseRolloutLines, rolloutFiles, type CodexQuotaDelta, type TokenUsage,
 } from "./token-stats.js";
 
 export type CodexContextMode = "blind" | "standard" | "full";
@@ -17,6 +17,7 @@ export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-ac
 
 export type CodexEffort = "low" | "medium" | "high";
 export type CodexRunMode = "sync" | "async";
+export type CodexOnBusy = "block" | "fork";
 export type WorkerRunStatus = "running" | "review_pending" | "failed" | "timed_out";
 
 export interface WorkerRunRecord {
@@ -45,6 +46,7 @@ export interface WorkerRunRecord {
   diffStat?: string;
   logPath: string;
   resumedFrom?: string;
+  forkedFrom?: string;
 }
 
 export interface DelegateToCodexOptions {
@@ -59,6 +61,8 @@ export interface DelegateToCodexOptions {
   mode?: CodexRunMode;
   worker?: string;
   resume?: boolean;
+  fork?: boolean;
+  onBusy?: CodexOnBusy;
   sessionId?: string;
   effort?: CodexEffort;
   onComplete?: (result: DelegateToCodexResult) => void;
@@ -90,6 +94,8 @@ export interface DelegateToCodexResult {
   sessionId?: string;
   pid?: number;
   async?: boolean;
+  forkedFrom?: string;
+  busyFallback?: "forked";
 }
 
 function getAugmentedEnv(): NodeJS.ProcessEnv {
@@ -301,10 +307,60 @@ interface WorkerJob {
   prompt: string;
   timeoutMs: number;
   workflow?: DelegateToCodexOptions["workflow"];
+  busyFallback?: "forked";
 }
 
 const validSessionId = (value: unknown): value is string =>
-  typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(value);
+  typeof value === "string" && value.trim().length > 0 && !/^\s*-/u.test(value) &&
+  !/[\/\\\x00-\x1f\x7f]/u.test(value);
+
+type BusyOptions = { worker?: string; sessionsRoot?: string };
+type BusyState = { busy: boolean; reason?: string };
+
+function sessionBusy(rows: WorkerRunRecord[], sessionId: string, opts: BusyOptions): BusyState {
+  if (rows.some(row => row.status === "running" &&
+      (row.sessionId === sessionId || (opts.worker && row.worker === opts.worker)))) {
+    return { busy: true, reason: "已有 Worker 正在运行" };
+  }
+  if (sessionId.length < 8 || /[\/\\]/u.test(sessionId)) return { busy: false };
+
+  const root = opts.sessionsRoot ?? path.join(os.homedir(), ".codex", "sessions");
+  let latest: { file: string; mtime: number } | undefined;
+  for (const file of rolloutFiles(root, sessionId)) {
+    try {
+      const mtime = fs.statSync(file).mtimeMs;
+      if (!latest || mtime > latest.mtime) latest = { file, mtime };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  if (!latest) return { busy: false };
+  const age = Date.now() - latest.mtime;
+  if (age <= 15_000) return { busy: true, reason: "会话日志在最近 15 秒内有写入" };
+  if (age > 600_000) return { busy: false };
+  const fd = fs.openSync(latest.file, "r");
+  try {
+    for (const line of reverseRolloutLines(fd)) {
+      let event;
+      try { event = JSON.parse(line.toString("utf8")); } catch { continue; }
+      const type = event?.type === "event_msg" ? event.payload?.type : event?.type;
+      if (type === "turn_started" || type === "task_started") {
+        return { busy: true, reason: "最近一轮任务仍在执行" };
+      }
+      if (["turn_completed", "turn_aborted", "task_complete"].includes(type)) break;
+    }
+  } finally { fs.closeSync(fd); }
+  return { busy: false };
+}
+
+export function isCodexSessionBusy(dataDir: string, sessionId: string, opts: BusyOptions = {}): BusyState {
+  return updateWorkers(dataDir, rows => sessionBusy(rows, sessionId, opts));
+}
+
+function forkSummary(forkedFrom?: string, busyFallback?: "forked"): string {
+  if (!forkedFrom) return "";
+  return busyFallback ? `因原会话「${forkedFrom}」正忙，已自动选择分叉。` : `分叉来源为「${forkedFrom}」。`;
+}
 
 function extractSessionId(stdout: string, stderr: string): string | undefined {
   for (const line of stdout.split(/\r?\n/)) {
@@ -364,8 +420,8 @@ export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexRes
   const gitInfo = sandbox !== "read-only" ? collectGitDiffSummary(workspace) : { changedFiles: [], diffStat: "" };
   const durationMs = Date.now() - Date.parse(record.startedAt);
   const output = extractCompactSummary(lastMessage, stdout, stderr, timedOut ? 800 : 2000);
-  const summary = timedOut ? `Codex 执行超时（>${timeoutMs / 1000}s），已终止。部分输出：\n${output}`
-    : spawnError ? `启动 Codex CLI 失败：${spawnError}` : output;
+  const summary = forkSummary(record.forkedFrom, job.busyFallback) + (timedOut ? `Codex 执行超时（>${timeoutMs / 1000}s），已终止。部分输出：\n${output}`
+    : spawnError ? `启动 Codex CLI 失败：${spawnError}` : output);
   const logContent = [
     `=== agy-conductor Codex Delegation (${runId}) ===`,
     `Time: ${record.startedAt}`,
@@ -409,6 +465,7 @@ export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexRes
   return {
     ok, reviewRequired: ok, codexBin, workspace, sandbox, contextMode, durationMs,
     exitCode, summary, ...gitInfo, ...metrics, logPath, runId, worker, status, sessionId, pid,
+    forkedFrom: record.forkedFrom, busyFallback: job.busyFallback,
   };
 }
 
@@ -420,20 +477,22 @@ export async function delegateToCodex(
   const start = Date.now();
   const workspace = path.resolve(opts.workspace?.trim() || board?.workspaces?.[0] ||
     board?.projects?.find(project => project.localPath)?.localPath || process.cwd());
-  const previous = opts.resume && !opts.sessionId
-    ? listWorkerRuns(dataDir, opts.worker?.trim() ? {} : { workspace })
-      .find(row => (!opts.worker?.trim() || row.worker === opts.worker.trim()) && validSessionId(row.sessionId))
-    : undefined;
+  const needsTarget = opts.resume || opts.fork;
+  const history = needsTarget && opts.sessionId === undefined && !(opts.resume && opts.fork)
+    ? listWorkerRuns(dataDir).filter(row => validSessionId(row.sessionId)) : [];
+  const previous = history.find(row => opts.worker?.trim() && row.worker === opts.worker.trim())
+    ?? history.find(row => row.workspace === workspace);
   const sessionId = opts.sessionId ?? previous?.sessionId;
   const sandbox = opts.sandbox ?? previous?.sandbox ?? "workspace-write";
   const contextMode = opts.contextMode ?? (sandbox === "read-only" ? "blind" : "standard");
   if (!["blind", "standard", "full"].includes(contextMode)) throw new Error("无效的 contextMode");
-  const useWorktree = previous?.useWorktree ?? Boolean(opts.useWorktree);
+  const useWorktree = opts.useWorktree ?? previous?.useWorktree ?? false;
   const base = { workspace, sandbox, contextMode, reviewRequired: false };
   const failure = (summary: string): DelegateToCodexResult => ({
     ...base, ok: false, status: "failed", durationMs: Date.now() - start, exitCode: null, summary,
   });
-  if ((opts.resume || opts.sessionId !== undefined) && !validSessionId(sessionId)) {
+  if (opts.fork && opts.resume) return failure("fork 和 resume 不能同时启用。");
+  if ((needsTarget || opts.sessionId !== undefined) && !validSessionId(sessionId)) {
     return failure("未找到有效的 Codex sessionId，请先启动会话或显式提供 sessionId。");
   }
   const codexBin = findCodexBinary();
@@ -445,10 +504,35 @@ export async function delegateToCodex(
   const runsDir = path.join(dataDir, ".runs");
   const logPath = path.join(runsDir, `${runId}.log`);
   const lastMsgPath = path.join(runsDir, `.${runId}-last.txt`);
-  const args = sessionId ? ["exec", "resume"] : ["exec", "-C", workspace, "-s", sandbox];
+  const record: WorkerRunRecord = {
+    runId, worker, boardId: board?.id, workspace, sandbox, contextMode,
+    conversationKey: opts.workflow?.conversationId && tokenStatIdentifier(opts.workflow.conversationId),
+    effort: opts.effort, useWorktree, status: "running", startedAt: new Date(start).toISOString(),
+    taskPreview: safeCommand(opts.task.split("\n")[0])?.slice(0, 80) || "Codex 任务",
+    logPath, pid: process.pid,
+  };
+  // Decide and reserve under the same lock so simultaneous resumes cannot both pass.
+  const decision = updateWorkers(dataDir, rows => {
+    const busy = opts.resume && sessionId ? sessionBusy(rows, sessionId, { worker: opts.worker?.trim() || previous?.worker }) : undefined;
+    if (busy?.busy && opts.onBusy !== "fork") return { blocked: busy.reason };
+    const busyFallback = busy?.busy ? "forked" as const : undefined;
+    if (opts.fork || busyFallback) record.forkedFrom = sessionId;
+    else {
+      record.sessionId = sessionId;
+      record.resumedFrom = previous?.runId ?? sessionId;
+    }
+    if (!opts.dryRun) rows.unshift(record);
+    return { busyFallback };
+  });
+  if (decision.blocked) {
+    return failure(`目标会话正忙（${decision.blocked}）。请等待完成，或改用 fork: true / onBusy: "fork"；并行写代码时配合 useWorktree: true。`);
+  }
+  const { forkedFrom } = record;
+  const { busyFallback } = decision;
+  const args = sessionId ? ["exec", forkedFrom ? "fork" : "resume"] : ["exec", "-C", workspace, "-s", sandbox];
   args.push("--skip-git-repo-check", "--json", "-o", lastMsgPath);
   if (sessionId) args.push("-c", `sandbox_mode=${sandbox}`);
-  else if (useWorktree) args.push("--worktree");
+  if (useWorktree && (!sessionId || forkedFrom)) args.push("--worktree");
   if (opts.model?.trim()) args.push("-m", opts.model.trim());
   if (opts.effort) args.push("-c", `model_reasoning_effort=${opts.effort}`);
   if (sessionId) args.push(sessionId);
@@ -456,72 +540,65 @@ export async function delegateToCodex(
 
   if (opts.dryRun) {
     return {
-      ...base, ok: true, codexBin, worker, sessionId,
+      ...base, ok: true, codexBin, worker, sessionId: record.sessionId, forkedFrom, busyFallback,
       durationMs: Date.now() - start, exitCode: 0,
-      summary: `[DryRun] 将在 ${workspace} 执行 Codex（sandbox: ${sandbox}，contextMode: ${contextMode}）。`,
+      summary: forkSummary(forkedFrom, busyFallback) + `[DryRun] 将在 ${workspace} 执行 Codex（sandbox: ${sandbox}，contextMode: ${contextMode}）。`,
       dryRunCommand: `"${codexBin}" ${args.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(" ")}`,
     };
   }
 
-  fs.mkdirSync(runsDir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(lastMsgPath, "", { mode: 0o600 });
-  const log = fs.openSync(logPath, "wx", 0o600);
-  const record: WorkerRunRecord = {
-    runId, worker, sessionId, boardId: board?.id, workspace, sandbox, contextMode,
-    conversationKey: opts.workflow?.conversationId && tokenStatIdentifier(opts.workflow.conversationId),
-    effort: opts.effort, useWorktree, status: "running", startedAt: new Date(start).toISOString(),
-    taskPreview: safeCommand(opts.task.split("\n")[0])?.slice(0, 80) || "Codex 任务",
-    logPath, resumedFrom: previous?.runId ?? sessionId,
-  };
-  const job: WorkerJob = {
-    dataDir, record, codexBin, args, lastMsgPath,
-    prompt: buildCodexPrompt(dataDir, workspace, board, opts.task, contextMode, sandbox),
-    timeoutMs: Math.max(30, Math.min(900, opts.timeoutSec ?? 300)) * 1000,
-    workflow: opts.workflow,
-  };
-  if (opts.mode !== "async") {
-    fs.closeSync(log);
-    record.pid = process.pid;
-    saveWorker(dataDir, record);
-    const result = await runCodexWorker(job);
-    opts.onComplete?.(result);
-    return result;
-  }
+  try {
+    fs.mkdirSync(runsDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(lastMsgPath, "", { mode: 0o600 });
+    const job: WorkerJob = {
+      dataDir, record, codexBin, args, lastMsgPath, busyFallback,
+      prompt: buildCodexPrompt(dataDir, workspace, board, opts.task, contextMode, sandbox),
+      timeoutMs: Math.max(30, Math.min(900, opts.timeoutSec ?? 300)) * 1000,
+      workflow: opts.workflow,
+    };
+    if (opts.mode !== "async") {
+      const result = await runCodexWorker(job);
+      opts.onComplete?.(result);
+      return result;
+    }
 
-  let child;
-  try {
-    child = fork(fileURLToPath(new URL("./cli.mjs", import.meta.url)), ["__codex-worker"], {
-      detached: true,
-      execArgv: [],
-      stdio: ["ignore", "ignore", log, "ipc"],
-    });
-  } finally {
-    fs.closeSync(log);
-  }
-  child.on("error", () => { /* A dead worker is reconciled on the next read. */ });
-  if (!child.pid) {
-    fs.rmSync(lastMsgPath, { force: true });
-    return failure("无法启动后台 Worker。");
-  }
-  record.pid = child.pid;
-  try {
-    saveWorker(dataDir, record);
+    const log = fs.openSync(logPath, "wx", 0o600);
+    let child;
+    try {
+      child = fork(fileURLToPath(new URL("./cli.mjs", import.meta.url)), ["__codex-worker"], {
+        detached: true,
+        execArgv: [],
+        stdio: ["ignore", "ignore", log, "ipc"],
+      });
+    } finally {
+      fs.closeSync(log);
+    }
+    child.on("error", () => { /* A dead worker is reconciled on the next read. */ });
+    if (!child.pid) throw new Error("无法启动后台 Worker。");
+    record.pid = child.pid;
+    try {
+      saveWorker(dataDir, record);
+      if (opts.onComplete) {
+        child.once("message", result => opts.onComplete?.({ ...(result as DelegateToCodexResult), async: true }));
+      }
+      await new Promise<void>((resolve, reject) => {
+        child.send(job, error => error ? reject(error) : resolve());
+      });
+    } catch (error) {
+      child.kill();
+      throw error;
+    }
+    child.channel?.unref();
+    child.unref();
+    return {
+      ...base, ok: true, codexBin, runId, worker, status: "running", sessionId: record.sessionId, forkedFrom, busyFallback, pid: record.pid,
+      async: true, durationMs: Date.now() - start, exitCode: null, logPath,
+      summary: forkSummary(forkedFrom, busyFallback) + `已启动后台 Worker「${worker}」，runId: ${runId}。`,
+    };
   } catch (error) {
-    child.kill();
+    const summary = forkSummary(forkedFrom, busyFallback) + String(error);
+    saveWorker(dataDir, { ...record, status: "failed", summary, finishedAt: new Date().toISOString() });
     fs.rmSync(lastMsgPath, { force: true });
-    throw error;
+    return { ...failure(summary), forkedFrom, busyFallback };
   }
-  if (opts.onComplete) {
-    child.once("message", result => opts.onComplete?.({ ...(result as DelegateToCodexResult), async: true }));
-  }
-  await new Promise<void>((resolve, reject) => {
-    child.send(job, error => error ? reject(error) : resolve());
-  });
-  child.channel?.unref();
-  child.unref();
-  return {
-    ...base, ok: true, codexBin, runId, worker, status: "running", sessionId, pid: record.pid,
-    async: true, durationMs: Date.now() - start, exitCode: null, logPath,
-    summary: `已启动后台 Worker「${worker}」，runId: ${runId}。`,
-  };
 }
