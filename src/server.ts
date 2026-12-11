@@ -709,11 +709,12 @@ server.registerTool(
   {
     title: "委派任务给本地 Codex CLI 自动执行并回写 agy-conductor",
     description:
-      '主 Agent（当前会话入口）仅负责需求对齐、拆解派单、Diff 与质量审核、精简汇报。长文档、全仓扫描、批量编码、重构、补单测与深度审计优先委派给本地 Codex CLI。大任务用 mode="async"，按复杂度选 effort="low"|"medium"|"high"。自动读取频道上下文、记录摘要并单独保存完整日志。执行结果须由主 Agent 验收。',
+      '主 Agent（当前会话入口）仅负责需求对齐、拆解派单、Diff 与质量审核、精简汇报。长文档、全仓扫描、批量编码、重构、补单测与深度审计优先委派给本地 Codex CLI。默认异步派单，同一工作区按提交顺序运行，按复杂度选 effort="low"|"medium"|"high"。自动读取频道上下文、记录摘要并单独保存完整日志。执行结果须由主 Agent 验收。',
     inputSchema: {
       task: z.string().optional().describe("action=run 时必填的任务指令"),
       action: z.enum(["run", "status", "list"]).optional(),
-      mode: z.enum(["sync", "async"]).optional(),
+      mode: z.enum(["sync", "async"]).default("async"),
+      serial: z.boolean().optional().describe("异步派单默认串行，传 false 允许同工作区并发"),
       worker: z.string().optional(),
       resume: z.boolean().optional(),
       fork: z.boolean().optional().describe("从目标会话分叉，与 resume 互斥"),
@@ -721,7 +722,7 @@ server.registerTool(
       sessionId: z.string().optional(),
       runId: z.string().optional(),
       effort: z.enum(["low", "medium", "high"]).optional(),
-      status: z.enum(["running", "review_pending", "failed", "timed_out"]).optional(),
+      status: z.enum(["queued", "running", "review_pending", "failed", "timed_out"]).optional(),
       limit: z.number().int().min(1).max(40).optional(),
       boardId: z.string().optional().describe("目标频道 ID 或标题关键词（不传时按当前对话/目录自动匹配）"),
       workspace: z.string().optional().describe("Codex 执行的目标项目本机绝对路径（不传时默认取频道关联的第一个目录）"),
@@ -742,7 +743,7 @@ server.registerTool(
   },
   async ({
     task, boardId, workspace, sandbox, contextMode, model, useWorktree, timeoutSec, dryRun,
-    conversationId, conversationTitle, action = "run", mode, worker, resume, fork, onBusy, sessionId, runId, effort, status, limit,
+    conversationId, conversationTitle, action = "run", mode, serial, worker, resume, fork, onBusy, sessionId, runId, effort, status, limit,
   }) => {
     if (action === "status") {
       const run = getWorkerRun(dataDir, { runId, worker });
@@ -783,11 +784,11 @@ server.registerTool(
       model,
       useWorktree,
       timeoutSec,
-      dryRun, mode, worker, resume, fork, onBusy, sessionId, effort,
+      dryRun, mode, serial, worker, resume, fork, onBusy, sessionId, effort,
       workflow: { conversationId, conversationTitle },
     });
 
-    if (result.status === "running") return {
+    if (result.async) return {
       content: [{
         type: "text",
         text: `${result.summary} 调用 delegate_to_codex，传入 action="status" 和 runId="${result.runId}" 查询。\n${delegationStatsLine(result, conversationKey, target?.id)}`,

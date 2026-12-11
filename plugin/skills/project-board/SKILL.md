@@ -41,7 +41,7 @@ Antigravity SessionStart 自动按工作区精确匹配频道，注入公告硬�
 - 顺手执行 CLI `agy-conductor bind --board <id> --conversation <会话ID> --workspace <目录>` 将当前新会话绑定到该频道，确保后续进度与流程记录无缝回写到同一份 `.md`。
 
 ### 5. 指挥 Codex 执行 + Antigravity 强制审核验收（禁止纯 Codex 闭环）
-当前会话入口是主 Agent，仅负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。编写长文档（README、技术方案、交接或 API 文档）、全仓扫描、批量编码、重构、补单测和深度审计均优先派给被控 CLI。大任务用 `mode: "async"`，按复杂度选 `effort: "low" | "medium" | "high"`。
+当前会话入口是主 Agent，仅负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。编写长文档（README、技术方案、交接或 API 文档）、全仓扫描、批量编码、重构、补单测和深度审计均优先派给被控 CLI。默认异步返回 `runId`，同工作区按提交顺序自动接力。状态为 `queued` 时，`queuePosition` 表示当前排位，从 1 开始。需要并发时传 `serial: false`（CLI 用 `--parallel`），需要同步等待时传 `mode: "sync"`（CLI 用 `--mode sync`）。按复杂度选 `effort: "low" | "medium" | "high"`。
 
 - **派活**：调用 `delegate_to_codex`，传入清晰精简的 `task`、`boardId`（或当前 `conversationId`）、`workspace`、`sandbox`（改代码用 `workspace-write`，纯 Review 用 `read-only`）以及并行隔离时传 `useWorktree: true`。
 - **强制审核验收**：子 Agent 执行成功后仅交付待审核结果。主 Agent 必须完成以下 3 步验收：

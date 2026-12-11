@@ -4,7 +4,7 @@ import { listVerifiedFlows, type FlowCategory, type FlowSource } from "./verifie
 import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
 import { listCloudProviders, makeCloudDocBinding, syncBoardToCloud } from "./cloud-sync.js";
 import {
-  delegateToCodex, getWorkerRun, listWorkerRuns, runCodexWorker,
+  delegateToCodex, getWorkerRun, listWorkerRuns, runDetachedWorker,
   type CodexContextMode, type CodexEffort, type CodexOnBusy, type CodexRunMode, type CodexSandboxMode,
 } from "./codex-delegate.js";
 
@@ -72,7 +72,8 @@ function printHelp() {
   agy-conductor sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>] [--mode topic --title <标题> --content-file <Markdown文件>]
   agy-conductor providers [--data-dir <dir>]
   agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--context-mode blind|standard|full] [--model <模型>] [--worktree] [--dry-run]
-    [--mode sync|async] [--worker <名称>] [--resume | --fork] [--session <ID或线程名>] [--on-busy block|fork] [--effort low|medium|high]
+    [--mode sync|async] [--parallel] [--worker <名称>] [--resume | --fork] [--session <ID或线程名>] [--on-busy block|fork] [--effort low|medium|high]
+    默认异步返回，同一工作区按提交顺序执行。--parallel 允许并发，--mode sync 等待完成。
   agy-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json] [--data-dir <dir>]
   agy-conductor workers [--run <ID>] [--worker <名称>] [--workspace <目录>]
 `);
@@ -82,9 +83,8 @@ const { positionals, flags } = parseArgs(process.argv.slice(2));
 const cmd = positionals[0];
 
 if (cmd === "__codex-worker" && process.send) {
-  const job = await new Promise<Parameters<typeof runCodexWorker>[0]>(resolve => process.once("message", resolve));
-  const result = await runCodexWorker(job);
-  if (process.connected) await new Promise<void>(resolve => process.send!(result, () => resolve()));
+  const result = await runDetachedWorker(positionals[1]);
+  if (result && process.connected) await new Promise<void>(resolve => process.send!(result, () => resolve()));
   if (process.connected) process.disconnect?.();
   process.exit(0);
 } else if (!cmd || cmd === "help" || flags.help) {
@@ -252,7 +252,7 @@ if (cmd === "flows" || cmd === "history") {
   const workspace = getStr(flags, "workspace");
   if (runId) {
     const row = workspace
-      ? listWorkerRuns(dataDir, { workspace }).find(run => run.runId === runId && (!worker || run.worker === worker))
+      ? listWorkerRuns(dataDir, { workspace, limit: Infinity }).find(run => run.runId === runId && (!worker || run.worker === worker))
       : getWorkerRun(dataDir, { runId, worker });
     if (!row) {
       console.error("未找到匹配的 Worker 运行记录");
@@ -308,7 +308,8 @@ if (cmd === "flows" || cmd === "history") {
     model: getStr(flags, "model"),
     useWorktree: flags.worktree === undefined ? undefined : Boolean(flags.worktree),
     dryRun: Boolean(flags["dry-run"] || flags.dryRun),
-    mode: mode as CodexRunMode | undefined,
+    mode: (mode ?? "async") as CodexRunMode,
+    serial: !flags.parallel,
     worker: getStr(flags, "worker"),
     resume: Boolean(flags.resume),
     fork: Boolean(flags.fork),
@@ -323,7 +324,7 @@ if (cmd === "flows" || cmd === "history") {
   }
   console.log(`contextMode: ${res.contextMode}`);
   if (res.ok) console.log(res.summary);
-  if (res.status === "running") console.log(`查询进度：agy-conductor workers --run ${res.runId}`);
+  if (res.async) console.log(`查询进度：agy-conductor workers --run ${res.runId}`);
   if (res.sessionId) console.log(`SESSION: ${res.sessionId}`);
   if (res.dryRunCommand) console.log(res.dryRunCommand);
   if (res.logPath) console.log(`LOG: ${res.logPath}`);

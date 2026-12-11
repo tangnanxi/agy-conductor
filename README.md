@@ -88,7 +88,7 @@ node dist/cli.mjs delegate --task "检查当前仓库结构" --sandbox read-only
 > **防确认偏误（盲审模式）**：做只读 Code Review / 排查 Bug 时（`sandbox: "read-only"`），默认自动使用 `contextMode: "blind"`，只给子 Agent 喂客观硬事实，屏蔽主会话的主观猜测，避免子 Agent 顺着你的猜想编理由。
 >
 > **一主控多子会话（提速 + 共享上下文）**：`delegate_to_codex` 同时支持 **Antigravity 主控** 与 **Codex 主控**：
-> - `mode: "async"`：后台并发派发多个子会话（立即返回 `runId`，用 `action: "status" | "list"` 随时查进度与 Diff，彻底规避同步超时）；
+> - `mode: "async"`：默认后台派单，立即返回 `runId`。同工作区按提交顺序自动接力，排队时返回 `queued` 和从 1 开始的 `queuePosition`。用 `action: "status" | "list"` 查询进度。需要并发时传 `serial: false`（CLI 用 `--parallel`），需要等待完成时传 `mode: "sync"`（CLI 用 `--mode sync`）；
 > - `--fork --session <UUID或线程名>` 从目标会话创建分支。续聊时默认 `--on-busy block`，检测到运行中的 Worker 或活跃会话日志就停止。使用 `--resume --on-busy fork` 可在遇忙时自动分叉，并行改代码时搭配 `--worktree`。
 > - `worker: "<名>"` + `resume: true`：按角色名持久化 `session_id` 并续聊同一个子会话，免重复扫全仓；
 > - `effort: "low" | "medium" | "high"`：简单任务降档到 `low` 提速，复杂重构用 `high`；
@@ -157,7 +157,7 @@ agy-conductor list
 # 获取频道 .md 路径与可直接发给新会话的交接提示词
 agy-conductor path --board <id> --prompt
 
-# 派单给本地 Codex（支持 --mode async、--worker/--resume 续聊、--effort low|medium|high 调速）
+# 派单给本地 Codex（默认异步，同工作区串行；支持 --parallel、--mode sync、--worker/--resume 续聊、--effort low|medium|high 调速）
 agy-conductor delegate --board <id> --task "审查并优化错误处理" --worker audit --effort low --sandbox read-only --context-mode blind
 agy-conductor delegate --board <id> --task "继续刚才的模块补齐单测" --worker audit --resume --mode async
 

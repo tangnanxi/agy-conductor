@@ -5,6 +5,7 @@ import { execFileSync, fork, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { BoardStorage, extractBoardContext, type Board } from "./storage.js";
+import { withRecordLock } from "./record-lock.js";
 import { listVerifiedFlows, safeCommand } from "./verified-flows.js";
 import {
   computeQuotaDelta, parseCodexTokenUsage, readLatestCodexQuota, recordTokenStat, tokenStatIdentifier,
@@ -18,7 +19,7 @@ export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-ac
 export type CodexEffort = "low" | "medium" | "high";
 export type CodexRunMode = "sync" | "async";
 export type CodexOnBusy = "block" | "fork";
-export type WorkerRunStatus = "running" | "review_pending" | "failed" | "timed_out";
+export type WorkerRunStatus = "queued" | "running" | "review_pending" | "failed" | "timed_out";
 
 export interface WorkerRunRecord {
   runId: string;
@@ -35,6 +36,7 @@ export interface WorkerRunRecord {
   pid?: number;
   startedAt: string;
   finishedAt?: string;
+  exitCode?: number | null;
   durationMs?: number;
   usage?: TokenUsage;
   quota?: CodexQuotaDelta;
@@ -59,6 +61,7 @@ export interface DelegateToCodexOptions {
   timeoutSec?: number;
   dryRun?: boolean;
   mode?: CodexRunMode;
+  serial?: boolean;
   worker?: string;
   resume?: boolean;
   fork?: boolean;
@@ -94,6 +97,7 @@ export interface DelegateToCodexResult {
   sessionId?: string;
   pid?: number;
   async?: boolean;
+  queuePosition?: number;
   forkedFrom?: string;
   busyFallback?: "forked";
 }
@@ -144,42 +148,45 @@ export function findCodexBinary(): string | null {
   return null;
 }
 
-function updateWorkers<T>(dataDir: string, update: (rows: WorkerRunRecord[]) => T): T {
-  fs.mkdirSync(dataDir, { recursive: true });
-  const file = path.join(dataDir, ".workers.json");
-  const lock = file + ".lock";
-  const deadline = Date.now() + 2000;
-  const pause = new Int32Array(new SharedArrayBuffer(4));
-  for (;;) {
-    try {
-      fs.mkdirSync(lock, { mode: 0o700 });
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > 30_000) fs.rmdirSync(lock);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
-      if (Date.now() >= deadline) throw new Error("Worker 记录繁忙，请重试");
-      Atomics.wait(pause, 0, 0, 20);
-    }
+function readRecords<T>(file: string): T[] {
+  try { return JSON.parse(fs.readFileSync(file, "utf8")); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
+}
+
+function writeRecords(file: string, records: unknown[]): void {
   const temp = file + "." + randomUUID() + ".tmp";
   try {
-    let raw = "[]";
-    try {
-      raw = fs.readFileSync(file, "utf8");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    const rows: WorkerRunRecord[] = JSON.parse(raw);
+    fs.writeFileSync(temp, JSON.stringify(records, null, 2), { mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
+}
+
+function pending(row: WorkerRunRecord): boolean {
+  return row.status === "running" || row.status === "queued";
+}
+
+function updateWorkers<T>(dataDir: string, update: (rows: WorkerRunRecord[], queue: WorkerJob[]) => T): T {
+  const file = path.join(dataDir, ".workers.json");
+  const queueFile = path.join(dataDir, ".worker-queue.json");
+  return withRecordLock(file, () => {
+    const rows = readRecords<WorkerRunRecord>(file);
     const before = JSON.stringify(rows);
+    const saved = readRecords<WorkerJob>(queueFile);
+    // A queued job is durable before its index entry. Replay interrupted admissions.
+    const byId = new Map(rows.map(row => [row.runId, row]));
+    const queue = saved.filter(job => {
+      const row = byId.get(job.record.runId);
+      if (row) return row.status === "queued";
+      rows.unshift({ ...job.record });
+      return true;
+    });
     for (const row of rows) {
       if (row.status !== "running" || !row.pid) continue;
-      try {
-        process.kill(row.pid, 0);
-      } catch (error) {
+      try { process.kill(row.pid, 0); }
+      catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
         Object.assign(row, {
           status: "failed",
@@ -189,16 +196,17 @@ function updateWorkers<T>(dataDir: string, update: (rows: WorkerRunRecord[]) => 
         });
       }
     }
-    const result = update(rows);
+    const result = update(rows, queue);
+    const savedIds = new Set(saved.map(job => job.record.runId));
+    const added = queue.filter(job => !savedIds.has(job.record.runId));
+    if (added.length) writeRecords(queueFile, saved.concat(added));
     if (before !== JSON.stringify(rows)) {
-      fs.writeFileSync(temp, JSON.stringify(rows.slice(0, 40), null, 2), { mode: 0o600 });
-      fs.renameSync(temp, file);
+      writeRecords(file, rows.filter((row, index) => index < 40 || pending(row)));
     }
+    // Remove promoted jobs only after their running PID (or launch failure) is durable.
+    if (queue.length !== saved.length + added.length) writeRecords(queueFile, queue);
     return result;
-  } finally {
-    fs.rmSync(temp, { force: true });
-    fs.rmdirSync(lock);
-  }
+  });
 }
 
 function saveWorker(dataDir: string, record: WorkerRunRecord): void {
@@ -213,17 +221,22 @@ export function listWorkerRuns(dataDir: string, filters: {
   workspace?: string; boardId?: string; status?: WorkerRunStatus; limit?: number;
 } = {}): WorkerRunRecord[] {
   const workspace = filters.workspace && path.resolve(filters.workspace);
-  return updateWorkers(dataDir, rows => rows
-    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-    .filter(row => (!workspace || row.workspace === workspace) &&
+  return updateWorkers(dataDir, (rows, queue) => {
+    const workspaces = new Set(queue.map(job => path.resolve(job.record.workspace)));
+    for (const target of workspaces) {
+      if (!workspace || workspace === target) drainLocked(rows, queue, target);
+    }
+    return [...rows].sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+    .filter(row => (!workspace || path.resolve(row.workspace) === workspace) &&
       (!filters.boardId || row.boardId === filters.boardId) &&
       (!filters.status || row.status === filters.status))
-    .slice(0, filters.limit ?? 40));
+    .slice(0, filters.limit ?? 40);
+  });
 }
 
 export function getWorkerRun(dataDir: string, filters: { runId?: string; worker?: string }): WorkerRunRecord | undefined {
   if (!filters.runId && !filters.worker) return undefined;
-  return listWorkerRuns(dataDir).find(row =>
+  return listWorkerRuns(dataDir, { limit: Infinity }).find(row =>
     (!filters.runId || row.runId === filters.runId) && (!filters.worker || row.worker === filters.worker));
 }
 
@@ -318,7 +331,7 @@ type BusyOptions = { worker?: string; sessionsRoot?: string };
 type BusyState = { busy: boolean; reason?: string };
 
 function sessionBusy(rows: WorkerRunRecord[], sessionId: string, opts: BusyOptions): BusyState {
-  if (rows.some(row => row.status === "running" &&
+  if (rows.some(row => pending(row) &&
       (row.sessionId === sessionId || (opts.worker && row.worker === opts.worker)))) {
     return { busy: true, reason: "已有 Worker 正在运行" };
   }
@@ -375,7 +388,78 @@ function extractSessionId(stdout: string, stderr: string): string | undefined {
   return /^\s*session id:\s*([a-f0-9-]{36})\s*$/im.exec(stdout + "\n" + stderr)?.[1];
 }
 
+function jobFile(job: WorkerJob): string {
+  return path.join(job.dataDir, ".runs", `.${job.record.runId}-job.json`);
+}
+
+function startDetached(job: WorkerJob, onComplete?: DelegateToCodexOptions["onComplete"]): void {
+  const { record } = job;
+  record.startedAt = new Date().toISOString();
+  record.status = "running";
+  const file = jobFile(job);
+  fs.writeFileSync(file, JSON.stringify(job), { mode: 0o600 });
+  try {
+    const child = fork(fileURLToPath(new URL("./cli.mjs", import.meta.url)), ["__codex-worker", file], {
+      detached: true, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    child.on("error", () => { /* Reconcile a dead PID on the next read. */ });
+    if (!child.pid) throw new Error("无法启动后台 Worker。");
+    record.pid = child.pid;
+    if (onComplete) child.once("message", result => onComplete({ ...(result as DelegateToCodexResult), async: true }));
+    child.channel?.unref();
+    child.unref();
+  } catch (error) {
+    fs.rmSync(file, { force: true });
+    throw error;
+  }
+}
+
+export async function runDetachedWorker(file: string): Promise<DelegateToCodexResult | undefined> {
+  const job: WorkerJob = JSON.parse(fs.readFileSync(file, "utf8"));
+  // The parent can die between fork and commit. Only the committed owner may execute.
+  const ownsRun = updateWorkers(job.dataDir, rows => rows.some(row =>
+    row.runId === job.record.runId && row.status === "running" && row.pid === process.pid));
+  if (!ownsRun) return;
+  fs.rmSync(file, { force: true });
+  job.record.pid = process.pid;
+  return runCodexWorker(job);
+}
+
+function drainLocked(rows: WorkerRunRecord[], queue: WorkerJob[], workspace: string): void {
+  if (rows.some(row => row.status === "running" && path.resolve(row.workspace) === workspace)) return;
+  for (;;) {
+    const index = queue.findIndex(job => path.resolve(job.record.workspace) === workspace);
+    if (index < 0) return;
+    const [job] = queue.splice(index, 1);
+    const row = rows.find(row => row.runId === job.record.runId)!;
+    try {
+      startDetached({ ...job, record: row });
+      return;
+    } catch (error) {
+      Object.assign(row, { status: "failed", summary: String(error), finishedAt: new Date().toISOString() });
+    }
+  }
+}
+
+function drainWorkspaceQueue(dataDir: string, workspace: string): void {
+  updateWorkers(dataDir, (rows, queue) => drainLocked(rows, queue, path.resolve(workspace)));
+}
+
 export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexResult> {
+  try { return await executeCodexWorker(job); }
+  catch (error) {
+    const { record } = job;
+    const summary = String(error);
+    const durationMs = Date.now() - Date.parse(record.startedAt);
+    const failed = { ...record, status: "failed" as const, summary, durationMs, finishedAt: new Date().toISOString() };
+    saveWorker(job.dataDir, failed);
+    return { ...failed, ok: false, reviewRequired: false, exitCode: null };
+  } finally {
+    drainWorkspaceQueue(job.dataDir, job.record.workspace);
+  }
+}
+
+async function executeCodexWorker(job: WorkerJob): Promise<DelegateToCodexResult> {
   const { dataDir, record, codexBin, args, lastMsgPath, prompt, timeoutMs } = job;
   const { runId, worker, logPath, workspace, sandbox, contextMode, pid } = record;
   let stdout = "";
@@ -446,7 +530,7 @@ export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexRes
     workspace, sandbox, contextMode, effort: record.effort, ok, durationMs, recordedAt: finishedAt, ...metrics,
   });
   saveWorker(dataDir, {
-    ...record, status, sessionId, summary, ...gitInfo, ...metrics, durationMs, finishedAt,
+    ...record, status, exitCode, sessionId, summary, ...gitInfo, ...metrics, durationMs, finishedAt,
   });
 
   if (record.boardId && job.workflow) {
@@ -511,94 +595,87 @@ export async function delegateToCodex(
     taskPreview: safeCommand(opts.task.split("\n")[0])?.slice(0, 80) || "Codex 任务",
     logPath, pid: process.pid,
   };
-  // Decide and reserve under the same lock so simultaneous resumes cannot both pass.
-  const decision = updateWorkers(dataDir, rows => {
-    const busy = opts.resume && sessionId ? sessionBusy(rows, sessionId, { worker: opts.worker?.trim() || previous?.worker }) : undefined;
-    if (busy?.busy && opts.onBusy !== "fork") return { blocked: busy.reason };
-    const busyFallback = busy?.busy ? "forked" as const : undefined;
-    if (opts.fork || busyFallback) record.forkedFrom = sessionId;
-    else {
-      record.sessionId = sessionId;
-      record.resumedFrom = previous?.runId ?? sessionId;
-    }
-    if (!opts.dryRun) rows.unshift(record);
-    return { busyFallback };
-  });
-  if (decision.blocked) {
-    return failure(`目标会话正忙（${decision.blocked}）。请等待完成，或改用 fork: true / onBusy: "fork"；并行写代码时配合 useWorktree: true。`);
-  }
-  const { forkedFrom } = record;
-  const { busyFallback } = decision;
-  const args = sessionId ? ["exec", forkedFrom ? "fork" : "resume"] : ["exec", "-C", workspace, "-s", sandbox];
-  args.push("--skip-git-repo-check", "--json", "-o", lastMsgPath);
-  if (sessionId) args.push("-c", `sandbox_mode=${sandbox}`);
-  if (useWorktree && (!sessionId || forkedFrom)) args.push("--worktree");
-  if (opts.model?.trim()) args.push("-m", opts.model.trim());
-  if (opts.effort) args.push("-c", `model_reasoning_effort=${opts.effort}`);
-  if (sessionId) args.push(sessionId);
-  args.push("-");
-
-  if (opts.dryRun) {
-    return {
-      ...base, ok: true, codexBin, worker, sessionId: record.sessionId, forkedFrom, busyFallback,
-      durationMs: Date.now() - start, exitCode: 0,
-      summary: forkSummary(forkedFrom, busyFallback) + `[DryRun] 将在 ${workspace} 执行 Codex（sandbox: ${sandbox}，contextMode: ${contextMode}）。`,
-      dryRunCommand: `"${codexBin}" ${args.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(" ")}`,
-    };
-  }
-
+  const asyncMode = opts.mode !== "sync";
+  const prompt = opts.dryRun ? "" : buildCodexPrompt(dataDir, workspace, board, opts.task, contextMode, sandbox);
+  let job: WorkerJob | undefined;
+  let queuePosition = 0;
   try {
-    fs.mkdirSync(runsDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(lastMsgPath, "", { mode: 0o600 });
-    const job: WorkerJob = {
-      dataDir, record, codexBin, args, lastMsgPath, busyFallback,
-      prompt: buildCodexPrompt(dataDir, workspace, board, opts.task, contextMode, sandbox),
-      timeoutMs: Math.max(30, Math.min(900, opts.timeoutSec ?? 300)) * 1000,
-      workflow: opts.workflow,
-    };
-    if (opts.mode !== "async") {
-      const result = await runCodexWorker(job);
-      opts.onComplete?.(result);
-      return result;
-    }
-
-    const log = fs.openSync(logPath, "wx", 0o600);
-    let child;
-    try {
-      child = fork(fileURLToPath(new URL("./cli.mjs", import.meta.url)), ["__codex-worker"], {
-        detached: true,
-        execArgv: [],
-        stdio: ["ignore", "ignore", log, "ipc"],
-      });
-    } finally {
-      fs.closeSync(log);
-    }
-    child.on("error", () => { /* A dead worker is reconciled on the next read. */ });
-    if (!child.pid) throw new Error("无法启动后台 Worker。");
-    record.pid = child.pid;
-    try {
-      saveWorker(dataDir, record);
-      if (opts.onComplete) {
-        child.once("message", result => opts.onComplete?.({ ...(result as DelegateToCodexResult), async: true }));
+    const result = updateWorkers(dataDir, (rows, queue): DelegateToCodexResult | undefined => {
+      const busy = opts.resume && sessionId
+        ? sessionBusy(rows, sessionId, { worker: opts.worker?.trim() || previous?.worker }) : undefined;
+      if (busy?.busy && opts.onBusy !== "fork") {
+        return failure(`目标会话正忙（${busy.reason}）。请等待完成，或改用 fork: true / onBusy: "fork"；并行写代码时配合 useWorktree: true。`);
       }
-      await new Promise<void>((resolve, reject) => {
-        child.send(job, error => error ? reject(error) : resolve());
-      });
-    } catch (error) {
-      child.kill();
-      throw error;
+      const busyFallback = busy?.busy ? "forked" : undefined;
+      if (opts.fork || busyFallback) record.forkedFrom = sessionId;
+      else {
+        record.sessionId = sessionId;
+        record.resumedFrom = previous?.runId ?? sessionId;
+      }
+      const { forkedFrom } = record;
+      const args = sessionId ? ["exec", record.forkedFrom ? "fork" : "resume"] : ["exec", "-C", workspace, "-s", sandbox];
+      args.push("--skip-git-repo-check", "--json", "-o", lastMsgPath);
+      if (sessionId) args.push("-c", `sandbox_mode=${sandbox}`);
+      if (useWorktree && (!sessionId || record.forkedFrom)) args.push("--worktree");
+      if (opts.model?.trim()) args.push("-m", opts.model.trim());
+      if (opts.effort) args.push("-c", `model_reasoning_effort=${opts.effort}`);
+      if (sessionId) args.push(sessionId);
+      args.push("-");
+      if (opts.dryRun) {
+        return {
+          ...base, ok: true, codexBin, worker, sessionId: record.sessionId, forkedFrom, busyFallback,
+          durationMs: Date.now() - start, exitCode: 0,
+          summary: forkSummary(forkedFrom, busyFallback) + `[DryRun] 将在 ${workspace} 执行 Codex（sandbox: ${sandbox}，contextMode: ${contextMode}）。`,
+          dryRunCommand: `"${codexBin}" ${args.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(" ")}`,
+        };
+      }
+      fs.mkdirSync(runsDir, { recursive: true, mode: 0o700 });
+      job = {
+        dataDir, record, codexBin, args, lastMsgPath, busyFallback, prompt,
+        timeoutMs: Math.max(30, Math.min(900, opts.timeoutSec ?? 300)) * 1000,
+        workflow: opts.workflow,
+      };
+      if (asyncMode && opts.serial !== false) {
+        // Give an older waiter priority even if its predecessor died or just finished.
+        drainLocked(rows, queue, workspace);
+        if (rows.some(row => row.status === "running" && path.resolve(row.workspace) === workspace)) {
+          record.status = "queued";
+          delete record.pid;
+          queue.push(job);
+          queuePosition = queue.filter(entry => path.resolve(entry.record.workspace) === workspace).length;
+        }
+      }
+      if (asyncMode && record.status === "running") startDetached(job, opts.onComplete);
+      rows.unshift(record);
+    });
+    if (result) return result;
+    if (!job) throw new Error("Worker 未登记。");
+    if (!asyncMode) {
+      const completed = await runCodexWorker(job);
+      opts.onComplete?.(completed);
+      return completed;
     }
-    child.channel?.unref();
-    child.unref();
+    const { forkedFrom, pid, status } = record;
+    if (status === "queued" && opts.onComplete) {
+      // A different process will launch this worker, so its IPC channel belongs to that process.
+      const notify = opts.onComplete;
+      const timer = setInterval(() => {
+        const row = getWorkerRun(dataDir, { runId });
+        if (row && pending(row)) return;
+        clearInterval(timer);
+        if (row) notify({ ...row, codexBin, async: true, ok: row.status === "review_pending",
+          reviewRequired: row.status === "review_pending", durationMs: row.durationMs ?? 0,
+          exitCode: row.exitCode ?? null, summary: row.summary ?? "", busyFallback: job?.busyFallback });
+      }, 500).unref();
+    }
     return {
-      ...base, ok: true, codexBin, runId, worker, status: "running", sessionId: record.sessionId, forkedFrom, busyFallback, pid: record.pid,
-      async: true, durationMs: Date.now() - start, exitCode: null, logPath,
-      summary: forkSummary(forkedFrom, busyFallback) + `已启动后台 Worker「${worker}」，runId: ${runId}。`,
+      ...base, ok: true, codexBin, runId, worker, status, sessionId: record.sessionId, forkedFrom, busyFallback: job.busyFallback,
+      pid, async: true, queuePosition, durationMs: Date.now() - start, exitCode: null, logPath,
+      summary: forkSummary(forkedFrom, job.busyFallback) + (status === "queued"
+        ? `已加入串行队列（排第 ${queuePosition} 位，前序完成后自动接力）。`
+        : "已后台启动（不阻塞对话）。"),
     };
   } catch (error) {
-    const summary = forkSummary(forkedFrom, busyFallback) + String(error);
-    saveWorker(dataDir, { ...record, status: "failed", summary, finishedAt: new Date().toISOString() });
-    fs.rmSync(lastMsgPath, { force: true });
-    return { ...failure(summary), forkedFrom, busyFallback };
+    return failure(String(error));
   }
 }
