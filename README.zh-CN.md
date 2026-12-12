@@ -1,4 +1,4 @@
-# agy-conductor
+# antigravity-conductor
 
 [English](./README.md) | **简体中文**
 
@@ -9,7 +9,7 @@
 2. **上下文越聊越贵、越聊越笨**：单个对话聊久了 Token 暴涨，重开新会话又要从头把项目背景讲一遍。
 3. **经验不互通**：在 Codex 旧会话里好不容易跑通的编译 / 烧录 / 测试命令，切到 Antigravity 后它不知道，又重新踩一遍坑。
 
-**`agy-conductor`** 用一个轻量 **MCP App + 本地 Markdown 共享层 + Hook 钩子**，把这些一次性打通：
+**`antigravity-conductor`** 用一个轻量 **MCP App + 本地 Markdown 共享层 + Hook 钩子**，把这些一次性打通：
 
 ```text
                 你（只需和一个主控对话）
@@ -36,7 +36,7 @@
 - **极简 MCP 暴露面（低 Token 开销）**：默认只向模型暴露 **3 个核心工具**——`open_project_board`（面板入口）、`delegate_to_codex`（支持 `blind`/`standard`/`full` 上下文与强制审核门禁）、`sync_context_progress`（进度与硬事实 / 约定红线按项 Upsert）。app-only 工具仅供面板内部调用，所有按钮功能完整保留；如需恢复全部 12 个模型工具，启动时设置 `AGY_FULL_MCP_TOOLS=1`。
 - **自动会话记忆（`SessionStart` 钩子）**：Antigravity 启动会话时按工作区精确匹配频道，自动注入硬事实、约定红线、当前进度与最近 5 条已验证命令（上限 1500 字符，路径与敏感内容自动脱敏；无匹配返回 `{}`，异常静默退出）。
 - **0 Token 被动捕获（`PostToolUse` 钩子）**：在 Antigravity、Codex 或 Claude Code 中跑通的构建 / 测试 / 部署命令，自动去噪写入 `~/.project-boards/.verified-flows.json`（按工作区哈希匹配），跨会话直接复用。
-- **全功能 CLI**：其余管理与检索操作统一由 `agy-conductor`（未全局安装时用 `node <repo>/dist/cli.mjs`）承接，参数按 shell 规则引用，敏感信息不落盘。
+- **全功能 CLI**：其余管理与检索操作统一由 `antigravity-conductor`（兼容别名 `agy-conductor` / `pinboard` / `project-board`；未全局安装时用 `node <repo>/dist/cli.mjs`）承接，参数按 shell 规则引用，敏感信息不落盘。
 
 ---
 
@@ -49,8 +49,8 @@
 ### 1. 克隆并一键安装
 
 ```bash
-git clone https://github.com/tangnanxi/agy-conductor.git
-cd agy-conductor
+git clone https://github.com/tangnanxi/antigravity-conductor.git
+cd antigravity-conductor
 npm install
 npm run setup
 ```
@@ -117,7 +117,7 @@ node dist/cli.mjs delegate --task "检查当前仓库结构" --sandbox read-only
 
 ### 场景 3：自动记住跑通的命令，跑不通时跨 CLI 反查历史
 - **被动捕获（0 手动、0 Token）**：`PostToolUse` 钩子自动记录编译、测试、烧录、部署命令（含“先报错后调通”的排坑命令）到 `~/.project-boards/.verified-flows.json`。
-- **历史兜底（`agy-conductor history`）**：遇到不熟悉或首次报错的流程时，先查已验证索引，再只读反查 **Codex / Claude Code / Antigravity** 近期本地历史会话，不再重复踩坑。
+- **历史兜底（`antigravity-conductor history`）**：遇到不熟悉或首次报错的流程时，先查已验证索引，再只读反查 **Codex / Claude Code / Antigravity** 近期本地历史会话，不再重复踩坑。
 
 ```bash
 # 查看已捕获的跑通命令
@@ -152,38 +152,38 @@ node dist/cli.mjs history --query "test" --sources codex,claude,antigravity
 
 ## 常用 CLI 命令速查
 
-构建后可使用 `node dist/cli.mjs`（全局安装后支持 `agy-conductor` / `pinboard` / `project-board`）：
+构建后可使用 `node dist/cli.mjs`（全局安装后支持 `antigravity-conductor` / `agy-conductor` / `pinboard` / `project-board`）：
 
 ```bash
 # 列出所有项目频道
-agy-conductor list
+antigravity-conductor list
 
 # 获取频道 .md 路径与可直接发给新会话的交接提示词
-agy-conductor path --board <id> --prompt
+antigravity-conductor path --board <id> --prompt
 
 # 派单给本地 Codex（默认异步、同工作区串行）
-agy-conductor delegate --board <id> --task "审查并优化错误处理" --worker audit --effort low --sandbox read-only --context-mode blind
-agy-conductor delegate --board <id> --task "继续刚才的模块补齐单测" --worker audit --resume --mode async
+antigravity-conductor delegate --board <id> --task "审查并优化错误处理" --worker audit --effort low --sandbox read-only --context-mode blind
+antigravity-conductor delegate --board <id> --task "继续刚才的模块补齐单测" --worker audit --resume --mode async
 
 # 查看所有后台 / 历史子会话状态与摘要
-agy-conductor workers --workspace /path/to/repo
+antigravity-conductor workers --workspace /path/to/repo
 
 # 汇总最近保留的 200 次已完成派单，可组合筛选；Token 仅累计有 usage 的派单
-agy-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json]
+antigravity-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json]
 
 # 显式同步进度
-agy-conductor progress --board <id> --goal "完成联调" --completed "接口开发" --next "回归测试" --prompt
+antigravity-conductor progress --board <id> --goal "完成联调" --completed "接口开发" --next "回归测试" --prompt
 
 # 关联跨项目本机路径与 Git 仓库
-agy-conductor link --board <id> --name "backend" --path "/path/to/backend" --git "https://github.com/org/backend"
+antigravity-conductor link --board <id> --name "backend" --path "/path/to/backend" --git "https://github.com/org/backend"
 
 # 查看已验证流程 / 跨 CLI 历史反查
-agy-conductor flows --workspace /path/to/repo
-agy-conductor history --query "build" --sources codex,claude,antigravity
+antigravity-conductor flows --workspace /path/to/repo
+antigravity-conductor history --query "build" --sources codex,claude,antigravity
 
 # 同步整篇公告或专题到云文档
-agy-conductor sync-cloud --board <id>
-agy-conductor sync-cloud --mode topic --board <id> --title "排查复盘" --content-file ./notes.md
+antigravity-conductor sync-cloud --board <id>
+antigravity-conductor sync-cloud --mode topic --board <id> --title "排查复盘" --content-file ./notes.md
 ```
 
 ---

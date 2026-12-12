@@ -1,4 +1,4 @@
-# agy-conductor
+# antigravity-conductor
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -9,7 +9,7 @@ If you use **Antigravity**, **Codex**, **Claude Code**, or **Cursor** together, 
 2. **Context bloat & cold starts**: Long chats get expensive and unfocused, while opening a fresh session forces you to re-explain the entire project.
 3. **Siloed tribal knowledge**: Build, test, or deploy commands that worked in an old Codex session are invisible to Antigravity—so agents keep hitting the same pitfalls.
 
-**`agy-conductor`** connects them with a lightweight **MCP App + local Markdown memory layer + lifecycle hooks**:
+**`antigravity-conductor`** connects them with a lightweight **MCP App + local Markdown memory layer + lifecycle hooks**:
 
 ```text
                 You (single primary conversation)
@@ -36,7 +36,7 @@ If you use **Antigravity**, **Codex**, **Claude Code**, or **Cursor** together, 
 - **Minimal MCP Surface (Low Token Overhead)**: By default, only **3 MCP tools** are exposed to the model: `open_project_board` (UI panel entry), `delegate_to_codex` (`blind`/`standard`/`full` context modes + mandatory orchestrator review), and `sync_context_progress` (granular upsert for facts, constraints, and progress). App-only tools remain available to the UI panel. Set `AGY_FULL_MCP_TOOLS=1` to expose all 12 tools.
 - **Automatic Session Memory (`SessionStart` Hook)**: On session start, Antigravity matches the active workspace to its project board and injects hard facts, engineering constraints, current progress, and the last 5 verified commands (capped at 1,500 chars; paths and secrets filtered; silent no-op if unmatched).
 - **Zero-Token Passive Capture (`PostToolUse` Hook)**: Successful build, test, and deploy commands—including commands that failed first and then succeeded—are automatically denoised and stored in `~/.project-boards/.verified-flows.json` (keyed by workspace hash) for cross-session reuse across Antigravity, Codex, and Claude Code.
-- **Full-Featured CLI**: Everything outside the 3 core MCP tools is accessible via `agy-conductor` (or `node <repo>/dist/cli.mjs` before global install) with shell-safe arguments and zero secret persistence.
+- **Full-Featured CLI**: Everything outside the 3 core MCP tools is accessible via `antigravity-conductor` (aliases: `agy-conductor`, `pinboard`, `project-board`; or `node <repo>/dist/cli.mjs` before global install) with shell-safe arguments and zero secret persistence.
 
 ---
 
@@ -49,8 +49,8 @@ If you use **Antigravity**, **Codex**, **Claude Code**, or **Cursor** together, 
 ### 1. Clone & Auto-Setup
 
 ```bash
-git clone https://github.com/tangnanxi/agy-conductor.git
-cd agy-conductor
+git clone https://github.com/tangnanxi/antigravity-conductor.git
+cd antigravity-conductor
 npm install
 npm run setup
 ```
@@ -117,7 +117,7 @@ Each project/task channel lives in `~/.project-boards/<id>.md` with four structu
 
 ### 3. Passive Command Memory & Cross-CLI History Search
 - **Zero-effort capture**: `PostToolUse` hooks automatically record working build, test, flash, and deploy commands into `~/.project-boards/.verified-flows.json`.
-- **Cross-CLI fallback**: When a command fails or a workflow is unfamiliar, `agy-conductor history` searches your local verified index and read-only session histories across **Codex, Claude Code, and Antigravity**.
+- **Cross-CLI fallback**: When a command fails or a workflow is unfamiliar, `antigravity-conductor history` searches your local verified index and read-only session histories across **Codex, Claude Code, and Antigravity**.
 
 ```bash
 # View captured verified commands
@@ -152,38 +152,38 @@ Click **Sync to Cloud Doc** in the panel (or run `sync-cloud`) to publish a full
 
 ## CLI Cheat Sheet
 
-Run via `node dist/cli.mjs` (or `agy-conductor` / `pinboard` / `project-board` when installed globally):
+Run via `node dist/cli.mjs` (or `antigravity-conductor` / `agy-conductor` / `pinboard` / `project-board` when installed globally):
 
 ```bash
 # List all project boards
-agy-conductor list
+antigravity-conductor list
 
 # Get board .md path and a ready-to-paste handoff prompt
-agy-conductor path --board <id> --prompt
+antigravity-conductor path --board <id> --prompt
 
 # Delegate to local Codex (async & workspace-serial by default)
-agy-conductor delegate --board <id> --task "Audit and improve error handling" --worker audit --effort low --sandbox read-only --context-mode blind
-agy-conductor delegate --board <id> --task "Add unit tests for the module above" --worker audit --resume --mode async
+antigravity-conductor delegate --board <id> --task "Audit and improve error handling" --worker audit --effort low --sandbox read-only --context-mode blind
+antigravity-conductor delegate --board <id> --task "Add unit tests for the module above" --worker audit --resume --mode async
 
 # Inspect background / historical worker status and summaries
-agy-conductor workers --workspace /path/to/repo
+antigravity-conductor workers --workspace /path/to/repo
 
 # Summarize recent completed delegations (up to 200; aggregates token usage when available)
-agy-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json]
+antigravity-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json]
 
 # Explicitly sync progress
-agy-conductor progress --board <id> --goal "Finish integration" --completed "API endpoints" --next "Regression tests" --prompt
+antigravity-conductor progress --board <id> --goal "Finish integration" --completed "API endpoints" --next "Regression tests" --prompt
 
 # Link multiple local repos / Git URLs to one board
-agy-conductor link --board <id> --name "backend" --path "/path/to/backend" --git "https://github.com/org/backend"
+antigravity-conductor link --board <id> --name "backend" --path "/path/to/backend" --git "https://github.com/org/backend"
 
 # Query verified flows & cross-CLI history
-agy-conductor flows --workspace /path/to/repo
-agy-conductor history --query "build" --sources codex,claude,antigravity
+antigravity-conductor flows --workspace /path/to/repo
+antigravity-conductor history --query "build" --sources codex,claude,antigravity
 
 # Sync board or a specific topic to cloud docs
-agy-conductor sync-cloud --board <id>
-agy-conductor sync-cloud --mode topic --board <id> --title "Postmortem" --content-file ./notes.md
+antigravity-conductor sync-cloud --board <id>
+antigravity-conductor sync-cloud --mode topic --board <id> --title "Postmortem" --content-file ./notes.md
 ```
 
 ---
