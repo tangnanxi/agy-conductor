@@ -93,7 +93,7 @@ node dist/cli.mjs delegate --task "检查当前仓库结构" --sandbox read-only
 4. Antigravity 审核 Diff 并亲自验证构建 / 测试后，才向你汇报完成。
 
 **内置机制与进阶能力：**
-- **防确认偏误（盲审模式）**：只读 Code Review / 排查 Bug（`sandbox: "read-only"`）默认启用 `contextMode: "blind"`，只给子 Agent 喂客观硬事实，屏蔽主会话的主观猜测。
+- **盲审模式 & 大 Diff 下沉审查**：只读 Code Review / 排查 Bug（`sandbox: "read-only"`）默认启用 `contextMode: "blind"`，只给子 Agent 喂客观硬事实，避免确认偏误。当单次改动涉及 >=6 个文件时，`delegate_to_codex` 会自动提示先派 `read-only` + `blind` 盲审 Worker 出精简风险报告，主 Agent 只看报告与关键片段拍板，避免大文件撑爆主会话 Token。
 - **异步排队与并发**：默认 `mode: "async"` 后台派单并立即返回 `runId`，同工作区按提交顺序自动串行接力（返回 `queued` 与从 1 开始的 `queuePosition`）。并发传 `serial: false`（CLI 用 `--parallel`），同步等待传 `mode: "sync"`。
 - **子会话续聊与分叉**：`worker: "<名>"` + `resume: true` 按角色持久化 `session_id` 续聊，免重复扫全仓；`--fork --session <UUID或线程名>` 可从目标会话分叉。续聊默认 `--on-busy block` 防止冲突，`--resume --on-busy fork` 可遇忙自动分叉（并行改代码时搭配 `--worktree`）。
 - **推理档位控制**：通过 `effort: "low" | "medium" | "high"` 按任务复杂度平衡速度与深度。

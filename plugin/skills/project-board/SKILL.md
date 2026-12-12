@@ -45,7 +45,7 @@ Antigravity SessionStart 自动按工作区精确匹配频道，注入公告硬�
 
 - **派活**：调用 `delegate_to_codex`，传入清晰精简的 `task`、`boardId`（或当前 `conversationId`）、`workspace`、`sandbox`（改代码用 `workspace-write`，纯 Review 用 `read-only`）以及并行隔离时传 `useWorktree: true`。
 - **强制审核验收**：子 Agent 执行成功后仅交付待审核结果。主 Agent 必须完成以下 3 步验收：
-  1. **审 Diff**：查看返回的变更文件清单与关键改动（必要时读改过的文件或 `git diff`），确认没有越界改动、安全隐患或风格偏差。
+  1. **审 Diff（大 Diff 下沉盲审）**：小改动（<=5 个文件）可直接查看变更清单与 `git diff`；如果改动涉及大量文件（>=6 个文件）或需要批量读代码，**不要把所有文件全文读进主会话上下文**——先派一个 `sandbox: "read-only"`、`contextMode: "blind"`（CLI：`--sandbox read-only --context-mode blind`）的 Codex 盲审 Worker 出精简审查报告，主 Agent 只看报告与关键代码片段做最终拍板。
   2. **亲测验证**：亲自执行构建/测试或核对关键输出。
   3. **定夺放行**：审核通过后调用 `sync_context_progress` 同步结论并向用户精简汇报。未通过则列明问题，交回 Codex 修正后复审。
 

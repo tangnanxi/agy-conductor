@@ -93,7 +93,7 @@ What happens under the hood:
 4. Antigravity inspects the diff and runs build/test checks before signing off.
 
 **Built-in Guardrails & Power Features:**
-- **Blind Review Mode (Anti-Confirmation Bias)**: Read-only code reviews and bug hunts (`sandbox: "read-only"`) default to `contextMode: "blind"`, passing only objective hard facts so the sub-agent won't echo the main session's assumptions.
+- **Blind Review & Large-Diff Offloading**: Read-only code reviews and bug hunts (`sandbox: "read-only"`) default to `contextMode: "blind"`, passing only objective hard facts so the sub-agent won't echo the main session's assumptions. When a delegation modifies >=6 files, `delegate_to_codex` automatically recommends offloading the diff review to a `read-only` + `blind` Codex reviewer worker so the primary agent only reads the concise risk report and key snippets.
 - **Async Queueing & Parallelism**: `mode: "async"` is the default (returns `runId` immediately; serializes per workspace with `queued` / `queuePosition`). Pass `serial: false` (`--parallel`) for concurrency, or `mode: "sync"` to block until completion.
 - **Session Persistence & Forking**: Use `worker: "<name>"` + `resume: true` to reuse a worker's `session_id` without re-scanning the repo. Use `--fork --session <UUID|name>` to branch a session; default `--on-busy block` prevents collisions, while `--resume --on-busy fork` auto-forks busy workers (pair with `--worktree` for parallel edits).
 - **Effort Control**: Tune speed vs. depth with `effort: "low" | "medium" | "high"`.
