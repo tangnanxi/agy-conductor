@@ -1,40 +1,70 @@
-<h1 align="center">agy-conductor</h1>
+# agy-conductor
 
-<p align="center"><b>English</b> · <a href="./README.zh-CN.md">简体中文</a></p>
-
-<p align="center"><b>One primary agent to orchestrate them all.</b><br>Talk to Antigravity to delegate heavy coding to Codex CLI—backed by shared, low-token local Markdown memory and a mandatory review gate.</p>
-
-<p align="center">Works with <b>Antigravity</b>, <b>Codex</b>, <b>Claude Code</b> and <b>Cursor</b>.</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/Node.js-%3E%3D20-80abcf" alt="Node.js >= 20">
-  <img src="https://img.shields.io/badge/MCP%20App%20%2B%20CLI-697e92" alt="MCP App + CLI">
-  <img src="https://img.shields.io/badge/100%25%20Local--First-9ac7dc" alt="100% Local-First">
-  <a href="https://github.com/tangnanxi/agy-conductor/stargazers"><img src="https://img.shields.io/github/stars/tangnanxi/agy-conductor?style=flat&amp;color=80abcf" alt="GitHub stars"></a>
+<p align="left">
+  <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
-<p align="center">
-  <a href="docs/media/hero-architecture.jpg"><img src="docs/media/hero-architecture.jpg" width="760" alt="agy-conductor architecture: You talk to Antigravity (Orchestrator), which coordinates a 4-layer Project Board, isolated Codex CLI workers, and zero-token PostToolUse flow capture."></a>
+<p align="left">
+  <img src="https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js&logoColor=white" alt="Node.js >= 20" />
+  <img src="https://img.shields.io/badge/Protocol-MCP-111827" alt="MCP Protocol" />
+  <img src="https://img.shields.io/badge/Architecture-Local--First-0f766e" alt="Local-First" />
+  <img src="https://img.shields.io/badge/Clients-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code%20%7C%20Cursor-2563eb" alt="Supported Clients" />
 </p>
 
-<p align="center">
-  <b>One conversation, zero context bloat, shared tribal knowledge.</b><br>
-  <sub>Antigravity plans, delegates, and reviews diffs while local Markdown boards and passive hooks keep every CLI in sync. <a href="#orchestrate-codex-with-a-mandatory-review-gate">How it works</a></sub>
-</p>
+> **Single-Orchestrator Multi-Agent Engine**: Talk to one primary agent (Antigravity) to orchestrate Codex and other agent CLIs—backed by a shared, low-token local Markdown project memory and a mandatory review gate.
 
-<p align="center"><a href="#install"><b>Install</b></a>: clone and run one setup command.</p>
+---
 
-If you juggle **Antigravity**, **Codex**, **Claude Code**, and **Cursor**, you constantly copy-paste requirements between windows, watch long chats bloat with tokens, and re-discover build or test commands that already worked in another session. **`agy-conductor`** connects them through a lightweight MCP App, local Markdown memory, and lifecycle hooks.
+## Why `agy-conductor`?
 
-- **Minimal MCP surface.** Exposes only 3 core tools by default (`open_project_board`, `delegate_to_codex`, `sync_context_progress`) to keep token overhead near zero.
-- **Mandatory review gate.** Codex runs in the background with offloaded logs; Antigravity inspects the diff and verifies the build before signing off.
-- **Automatic session memory.** `SessionStart` hooks inject hard facts, redlines, current progress, and your last 5 verified commands (capped at 1,500 chars).
-- **Zero-token passive capture.** `PostToolUse` hooks silently record working build, test, and deploy commands for reuse across Antigravity, Codex, and Claude Code.
-- **100% local-first.** Everything lives in `~/.project-boards/` with automatic secret and path redaction—no relay server required.
+If you use **Antigravity**, **Codex**, **Claude Code**, or **Cursor** together, you've probably hit these three friction points:
 
-## Install
+1. **Window-switching fatigue**: Constantly copy-pasting requirements, progress, and error logs between AI chat windows.
+2. **Context bloat & cold starts**: Long chats get expensive and unfocused, while opening a fresh session forces you to re-explain the entire project.
+3. **Siloed tribal knowledge**: Build, test, or deploy commands that worked in an old Codex session are invisible to Antigravity—so agents keep hitting the same pitfalls.
 
-**Prerequisites:** Node.js >= 20 and at least one supported client (**Antigravity**, **Codex**, **Claude Code**, or **Cursor**).
+**`agy-conductor`** connects them with a lightweight **MCP App + 4-layer local Markdown memory + lifecycle hooks**:
+
+```text
+                You (single primary conversation)
+                               │
+                               ▼
+              ┌─────────────────────────────────┐
+              │    Antigravity (Orchestrator)   │ ← Plan, delegate, review diffs, sign off
+              └────────────────┬────────────────┘
+                               │ Shared local dir: ~/.project-boards/
+           ┌───────────────────┼───────────────────┐
+           ▼                   ▼                   ▼
+   📌 Project Board     ⚡ CLI Delegation     🔁 Passive Flow Capture
+  (4-layer *.md mem)   (codex exec workers)   (PostToolUse · 0 Token)
+   • Hard facts         • Auto-reads .md       • Auto-saves working build/
+   • Rules & redlines   • Git worktree isol.     test/deploy commands
+   • Live progress      • Mandatory review     • Cross-CLI history lookup
+   • Execution log        gate before merge      (Codex/Claude/Antigravity)
+```
+
+---
+
+## Core Engineering Features
+
+| Area | Design | Problem Solved |
+|---|---|---|
+| **Minimal MCP Surface** | Exposes only **3 core tools** by default (`open_project_board`, `delegate_to_codex`, `sync_context_progress`); set `AGY_FULL_MCP_TOOLS=1` to enable all 12 tools | Minimizes tool-schema overhead in the primary session's context window |
+| **Anti-Confirmation-Bias (Blind Review)** | Read-only reviews and debugging (`sandbox: "read-only"`) default to `contextMode: "blind"`, injecting only objective hard facts | Prevents the orchestrator's assumptions from biasing worker reviews and root-cause analysis |
+| **Async Queueing & Isolation** | Defaults to background `mode: "async"` with automatic **per-workspace serial queueing**; supports `serial: false` concurrency, `--worktree` isolation, and `--on-busy fork` | Eliminates file contention and state overwrites across concurrent agent sessions |
+| **Automatic Session Memory** | `SessionStart` hook matches the active workspace and injects hard facts, constraints, progress, and the last 5 verified commands (≤ 1,500 chars, auto-redacted) | Zero-effort context recovery on every new session |
+| **Zero-Token Passive Capture** | `PostToolUse` hook automatically denoises and records successful build/test/deploy commands into `.verified-flows.json` | Reuses verified commands across Antigravity, Codex, and Claude Code at zero token cost |
+| **Full CLI & Observability** | Unified `agy-conductor` CLI for management, cross-CLI history search, and `stats` (latency & token usage over the last 200 completed runs) | Combines visual panel workflows with scriptable automation |
+
+---
+
+## Quick Start (3 Minutes)
+
+### Prerequisites
+- **Node.js >= 20**
+- At least one supported client: **Antigravity**, **Codex Desktop / CLI**, **Claude Code**, or **Cursor**
+
+### 1. Clone & Auto-Setup
 
 ```bash
 git clone https://github.com/tangnanxi/agy-conductor.git
@@ -43,17 +73,19 @@ npm install
 npm run setup
 ```
 
-`npm run setup` builds the bundles, detects your local `node` path, and installs MCP configs and capture hooks for detected clients. Then refresh MCP Servers or restart your client:
-- **Antigravity:** open **`agy-conductor`** from the right-sidebar `+` menu.
-- **Codex Desktop:** enable the plugin and invoke tools directly or via `$pinboard`.
-
-<details>
-<summary><b>Target specific platforms &amp; smoke test</b></summary>
+`npm run setup` builds the project, detects your local `node` path, and installs MCP configs and capture hooks for detected clients. You can also target specific platforms:
 
 ```bash
-# Install only for specific clients
 node scripts/install.mjs --target antigravity,codex
+```
 
+### 2. Refresh or Restart Your Client
+- **Antigravity**: Refresh MCP Servers or restart; open **`agy-conductor`** from the right-sidebar `+` menu.
+- **Codex Desktop**: Restart and enable the plugin in your plugin list; invoke tools directly or via `$pinboard`.
+
+### 3. Smoke Test
+
+```bash
 # List configured project boards
 node dist/cli.mjs list
 
@@ -61,65 +93,71 @@ node dist/cli.mjs list
 node dist/cli.mjs delegate --task "Inspect repository structure" --sandbox read-only --dry-run
 ```
 
-</details>
+---
 
-## Orchestrate Codex with a mandatory review gate
+## 4 Core Workflows
 
-<p align="center">
-  <a href="docs/media/review-gate-workflow.jpg"><img src="docs/media/review-gate-workflow.jpg" width="760" alt="4-step delegation and mandatory review gate: Delegate, Isolated Run, Pending Review, and Verified Sign-Off."></a>
-</p>
+### 1. Orchestrator Planning + Codex Heavy Lifting + Mandatory Review Gate
+To keep the primary conversation lean and low-token, the orchestrator focuses on requirement alignment, task breakdown, diff review, and concise reporting—while delegating repo-wide scans, refactors, unit tests, and deep audits to Codex CLI.
 
-Keep your primary conversation focused on architecture, decomposition, and review—while offloading heavy coding, repo-wide scans, refactors, and test generation to local `codex exec` workers.
+Simply tell Antigravity:
+> "Have Codex refactor `src/auth` and add unit tests, then review the diff and verify the build."
 
-Just tell Antigravity:
-
-> *"Have Codex refactor `src/auth` and add unit tests, then review the diff and verify the build before reporting back."*
-
-Codex reads project context directly from disk, writes full terminal logs to `~/.project-boards/.runs/` (**zero main-session token pollution**), and returns a concise summary plus `git diff --stat` marked **`⏳ Pending Review`**. Antigravity verifies the diff and build before reporting done.
+**What happens under the hood:**
+1. Antigravity calls `delegate_to_codex` to spawn a local `codex exec` worker in the background;
+2. Codex reads project context directly from disk and streams full terminal logs to `~/.project-boards/.runs/` (**keeping the primary context window clean**);
+3. Codex returns a concise summary plus `git diff --stat` and marks the run as **`⏳ Pending Review`**;
+4. Antigravity reviews the diff and verifies the build/tests before reporting completion.
 
 <details>
-<summary><b>Built-in guardrails: blind review, async queueing, session resume &amp; effort control</b></summary>
+<summary>Advanced delegation controls (blind review / queueing / session resume & fork / reasoning effort)</summary>
 
-- **Blind review & large-diff offloading:** Read-only code reviews (`sandbox: "read-only"`) default to `contextMode: "blind"`, passing only objective hard facts to avoid confirmation bias. When a run touches >=6 files, `delegate_to_codex` automatically recommends offloading diff review to a `read-only` + `blind` Codex reviewer worker.
-- **Async queueing & parallelism:** `mode: "async"` is the default (returns `runId` immediately and serializes per workspace). Pass `serial: false` (`--parallel`) for concurrency, or `mode: "sync"` to wait.
-- **Session persistence & forking:** Use `worker: "<name>"` + `resume: true` to reuse a worker's `session_id` without re-scanning the repo. Use `--fork --session <UUID|name>` (or `--resume --on-busy fork` + `--worktree`) to branch safely.
-- **Effort control:** Tune speed vs. depth with `effort: "low" | "medium" | "high"`.
+- **Blind review**: `sandbox: "read-only"` defaults to `contextMode: "blind"`, passing only objective hard facts.
+- **Async queueing & concurrency**: Defaults to `mode: "async"` (returns `runId` immediately) with per-workspace FIFO serial execution (`queued` + 1-based `queuePosition`). Pass `serial: false` (CLI `--parallel`) for concurrency, or `mode: "sync"` to wait inline.
+- **Worker resume & fork**: `worker: "<name>"` + `resume: true` persists `session_id` per role to avoid re-scanning the repo; `--fork --session <UUID-or-thread>` forks from a target session. Resume defaults to `--on-busy block`; `--resume --on-busy fork` auto-forks when busy (pair with `--worktree` for parallel code edits).
+- **Reasoning effort**: Tune speed vs. depth with `effort: "low" | "medium" | "high"`.
 
 </details>
 
-## Shared 4-layer project memory & one-click handoff
+---
 
-<p align="center">
-  <a href="docs/media/four-layer-memory.jpg"><img src="docs/media/four-layer-memory.jpg" width="640" alt="agy-conductor MCP App sidebar panel showing Project Board hard facts, Rules & Redlines, Current Progress, and Automation Log."></a>
-</p>
+### 2. Four-Layer Shared Markdown Memory & One-Click Handoff
+Each project or task channel maps to `~/.project-boards/<id>.md` with four isolated layers:
 
-Every project channel lives in `~/.project-boards/<id>.md` with four structured layers—so any fresh Antigravity or Codex session gets up to speed in one click via **Copy Handoff** or **Summarize & Sync**.
+| Section | Contents | Update Policy |
+|---|---|---|
+| **`📌 Project Board`** | Objective hard facts: repo URLs, local paths, PIDs, domains, reference docs | In-place Upsert by key; unmentioned keys are never dropped |
+| **`🧭 Rules & Redlines`** | Long-term engineering constraints, preferences, release redlines | In-place Upsert or explicit deprecation by `[topic]`; never overwritten by progress syncs |
+| **`🚦 Live Progress`** | Goals, completed items, in-progress work, blockers, key decisions, next steps | Refreshed on each progress sync |
+| **`⚙️ Execution Log`** | Automated Codex runs, deployments, and script execution history | Prepended in reverse chronological order (keeps latest 20 entries) |
 
-| Layer | Contents | Update Semantics |
-| :--- | :--- | :--- |
-| **`📌 Project Board`** | Repo URLs, local paths, PIDs, domains, reference docs (**hard facts**) | Key-based upsert; unmentioned keys are never dropped |
-| **`🧭 Rules & Redlines`** | Long-term engineering constraints & release gates | Topic-based `[Topic]` upsert; never overwritten by progress syncs |
-| **`🚦 Current Progress`** | Goal, completed, in-progress, blockers, key decisions, next steps | Refreshed per milestone |
-| **`⚙️ Automation Log`** | Codex delegations, deployments, script runs | Reverse-chronological append (retains latest 20 entries) |
+- **Sync progress**: Tell the agent "sync current progress" or click **Sync Summary** in the panel;
+- **Handoff to a fresh session**: Click **Copy Handoff** to send a one-line prompt + `.md` path to a new Antigravity or Codex session for instant context alignment.
 
-## Passive command memory & cross-CLI history
+---
 
-`PostToolUse` hooks automatically capture working build, test, flash, and deploy commands—including commands that failed first and then succeeded—into `~/.project-boards/.verified-flows.json` with zero token cost. When a workflow fails, `agy-conductor history` searches your verified index and read-only session histories across **Codex, Claude Code, and Antigravity**.
+### 3. Zero-Token Verified Flow Capture & Cross-CLI History Search
+- **Passive capture**: `PostToolUse` hooks automatically capture working build, test, flash, and deploy commands (including commands that failed first and later succeeded) into `~/.project-boards/.verified-flows.json`.
+- **Cross-CLI history fallback**: When encountering an unfamiliar or failing workflow, search the verified index first, then fall back to read-only search across recent local **Codex / Claude Code / Antigravity** sessions.
 
 ```bash
-# View captured verified commands
+# Inspect captured build commands
 node dist/cli.mjs flows --category build
 
-# Search past sessions across Codex, Claude Code, and Antigravity
+# Search across Codex / Claude / Antigravity local session histories
 node dist/cli.mjs history --query "test" --sources codex,claude,antigravity
 ```
 
-## Pluggable cloud doc sync
+---
 
-Click **Sync to Cloud Doc** in the panel (or run `sync-cloud`) to publish a full board or a focused topic (e.g., change summary / postmortem) and auto-archive the link under `### 📚 Reference Docs`. **Feishu / Lark** works with zero config when `lark-cli` is logged in; any other platform (Notion, Yuque, internal Wiki) plugs in via a CLI template.
+### 4. Pluggable Cloud Doc Sync (Vendor-Agnostic)
+Click **Sync to Cloud Doc** (or run `sync-cloud`) to publish the full board or a standalone topic (e.g., change summary / postmortem) and automatically archive its link under `### 📚 Reference Docs`:
+
+- **Feishu / Lark**: Auto-detected when `lark-cli` is authenticated locally—zero-config sync to Feishu Docx.
+- **Notion / Yuque / Internal Wiki**: Configure any CLI template in `~/.project-boards/.sync-providers.json` (supports `{{title}}`, `{{file}}`, `{{docId}}`, `{{docUrl}}`, `{{boardId}}`).
 
 <details>
-<summary><b>Configure a custom cloud doc provider (~/.project-boards/.sync-providers.json)</b></summary>
+<summary>Custom cloud doc provider configuration example</summary>
 
 ```json
 {
@@ -135,79 +173,62 @@ Click **Sync to Cloud Doc** in the panel (or run `sync-cloud`) to publish a full
 }
 ```
 
-Supported placeholders: `{{title}}`, `{{file}}`, `{{docId}}`, `{{docUrl}}`, `{{boardId}}`.
-
 </details>
 
-## Reference
+---
 
-<details>
-<summary><b>CLI cheat sheet</b> (<code>agy-conductor</code> / <code>node dist/cli.mjs</code>)</summary>
+## CLI Cheat Sheet
+
+Use `node dist/cli.mjs` after building (or `agy-conductor` / `pinboard` / `project-board` when installed globally):
 
 ```bash
-# List all project boards
+# 1. Boards & handoff
 agy-conductor list
-
-# Get board .md path and a ready-to-paste handoff prompt
 agy-conductor path --board <id> --prompt
-
-# Delegate to local Codex (async & workspace-serial by default)
-agy-conductor delegate --board <id> --task "Audit and improve error handling" --worker audit --effort low --sandbox read-only --context-mode blind
-agy-conductor delegate --board <id> --task "Add unit tests for the module above" --worker audit --resume --mode async
-
-# Inspect background / historical worker status and summaries
-agy-conductor workers --workspace /path/to/repo
-
-# Summarize recent completed delegations (up to 200; aggregates token usage when available)
-agy-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json]
-
-# Explicitly sync progress
-agy-conductor progress --board <id> --goal "Finish integration" --completed "API endpoints" --next "Regression tests" --prompt
-
-# Link multiple local repos / Git URLs to one board
+agy-conductor progress --board <id> --goal "Finish integration" --completed "API impl" --next "Regression tests" --prompt
 agy-conductor link --board <id> --name "backend" --path "/path/to/backend" --git "https://github.com/org/backend"
 
-# Query verified flows & cross-CLI history
+# 2. Delegation, worker status & stats
+agy-conductor delegate --board <id> --task "Audit and improve error handling" --worker audit --effort low --sandbox read-only --context-mode blind
+agy-conductor delegate --board <id> --task "Continue adding unit tests" --worker audit --resume --mode async
+agy-conductor workers --workspace /path/to/repo
+agy-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json]
+
+# 3. Verified flows, history search & cloud sync
 agy-conductor flows --workspace /path/to/repo
 agy-conductor history --query "build" --sources codex,claude,antigravity
-
-# Sync board or a specific topic to cloud docs
 agy-conductor sync-cloud --board <id>
 agy-conductor sync-cloud --mode topic --board <id> --title "Postmortem" --content-file ./notes.md
 ```
 
-</details>
+---
+
+## MCP Tools Reference
+
+### Default Surface (3 Core Tools)
+| Tool | Description |
+|---|---|
+| `open_project_board` | Opens the visual project board panel |
+| `delegate_to_codex` | Delegates tasks to local Codex CLI (`--worktree`, `blind`/`standard`/`full` context, log offloading, mandatory review gate) |
+| `sync_context_progress` | Syncs progress with granular `upsertFacts`/`removeFacts` and `upsertConstraints`/`removeConstraints` |
 
 <details>
-<summary><b>MCP tools reference</b> (3 core tools by default · 12 with <code>AGY_FULL_MCP_TOOLS=1</code>)</summary>
+<summary>Extended tools (requires <code>AGY_FULL_MCP_TOOLS=1</code>)</summary>
 
-**Default Core Tools (Always Exposed)**
-
-| Tool | Purpose |
-| :--- | :--- |
-| `open_project_board` | Open the interactive Project Board MCP App panel |
-| `delegate_to_codex` | Delegate tasks to local Codex CLI (`--worktree`, `blind`/`standard`/`full` context, log offloading, mandatory review gate) |
-| `sync_context_progress` | Sync task progress with granular `upsertFacts`/`removeFacts` and `upsertConstraints`/`removeConstraints` |
-
-**Extended Tools (`AGY_FULL_MCP_TOOLS=1`)**
-
-| Tool | Purpose |
-| :--- | :--- |
-| `search_agent_history` | Query verified flows and search past Codex / Claude / Antigravity sessions |
-| `link_project_to_board` | Attach multiple local paths and Git repos to a single board |
-| `log_workflow_event` | Append a concise entry to `⚙️ Automation Log` |
-| `sync_to_cloud_doc` | Publish the board or a topic to Feishu Docx / custom cloud doc CLI |
-| `list_project_boards` / `get_project_board` / `save_project_board` / `bind_project_board` / `delete_project_board` | Board CRUD and conversation/workspace binding |
+| Tool | Description |
+|---|---|
+| `search_agent_history` | Queries the verified flow index and searches across Codex / Claude / Antigravity session histories |
+| `link_project_to_board` | Links multiple related local repo paths and Git URLs to a single board |
+| `log_workflow_event` | Appends a concise entry to `⚙️ Execution Log` |
+| `sync_to_cloud_doc` | Syncs the full board or a topic doc to Feishu Docx or a custom CLI provider |
+| `list_project_boards` / `get_project_board` / `save_project_board` / `bind_project_board` / `delete_project_board` | Basic board management and session/workspace binding |
 
 </details>
 
-<details>
-<summary><b>Storage, privacy &amp; build artifacts</b></summary>
+---
 
-- **100% Local-First:** All boards and indexes live in `~/.project-boards/` (override with `--data-dir` or `PROJECT_BOARD_DATA_DIR`). No third-party relay server.
-- **Automatic Redaction:** Passive capture drops commands containing sensitive keywords (`password`, `token`, `secret`, `Bearer`, etc.) and redacts absolute paths to `<path>`.
-- **Build Artifacts:** `npm run build` outputs three standalone bundles: `dist/server.mjs` (MCP Server), `dist/app.html` (MCP App UI), and `dist/cli.mjs` (CLI).
+## Security & Build Artifacts
 
-</details>
-
-<p align="center">⭐ If that made you want to try it, <b>a star helps others find it.</b></p>
+- **100% Local-First**: All boards and indexes live in `~/.project-boards/` (override via `--data-dir` or `PROJECT_BOARD_DATA_DIR`) with no third-party relay servers.
+- **Automatic Redaction**: Passive flow capture drops commands containing sensitive keywords (`password`, `token`, `secret`, `Bearer`, etc.) and redacts absolute paths to `<path>`.
+- **Single-File Build**: Running `npm run build` outputs three self-contained artifacts: `dist/server.mjs` (MCP Server), `dist/app.html` (MCP App UI), and `dist/cli.mjs` (CLI).
