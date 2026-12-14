@@ -1,9 +1,10 @@
 {
   "name": "project-board-mcp",
   "version": "1.3.0",
-  "description": "agy-conductor: Orchestrate Codex and other Agent CLIs from Antigravity with shared Markdown project boards, worktree isolation, mandatory review gate, and pluggable cloud doc sync",
+  "description": "antigravity-conductor: Orchestrate Codex and other Agent CLIs from Antigravity with shared Markdown project boards, worktree isolation, mandatory review gate, and pluggable cloud doc sync",
   "type": "module",
   "bin": {
+    "antigravity-conductor": "dist/cli.mjs",
     "agy-conductor": "dist/cli.mjs",
     "project-board": "dist/cli.mjs",
     "pinboard": "dist/cli.mjs"
