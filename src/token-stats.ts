@@ -212,9 +212,10 @@ interface StatFilters {
   worker?: string;
   workspace?: string;
   days?: number;
+  includeLatestQuota?: boolean;
 }
 
-export function summarizeTokenStats(dataDir: string, filters: StatFilters = {}, includeLatestQuota = true) {
+export function summarizeTokenStats(dataDir: string, filters: StatFilters = {}, includeLatestQuota = filters.includeLatestQuota ?? true) {
   const board = filters.boardId && tokenStatIdentifier(filters.boardId);
   const conversation = filters.conversationKey ?? (filters.conversationId && tokenStatIdentifier(filters.conversationId));
   const worker = filters.worker && tokenStatIdentifier(filters.worker);
@@ -251,5 +252,11 @@ export function summarizeTokenStats(dataDir: string, filters: StatFilters = {}, 
     }
   }
   summary.quotaDeltaPercent = Math.round(summary.quotaDeltaPercent * 100) / 100;
-  return summary;
+  return {
+    ...summary,
+    ...(summary.measuredRuns > 0 && { avgTokensPerRun: Math.round(summary.totalTokens / summary.measuredRuns) }),
+    ...(summary.quotaMeasuredRuns > 0 && {
+      avgQuotaDeltaPerRun: Number((summary.quotaDeltaPercent / summary.quotaMeasuredRuns).toFixed(2)),
+    }),
+  };
 }

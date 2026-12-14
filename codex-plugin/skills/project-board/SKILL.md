@@ -42,7 +42,9 @@ Antigravity SessionStart 自动按工作区精确匹配频道，注入公告硬�
 
 ## 主从分工与委派
 
-当前会话入口是主 Agent，仅负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。编写长文档（README、技术方案、交接或 API 文档）、全仓扫描、批量编码、重构、补单测和深度审计均优先通过 `delegate_to_codex` 派给被控 CLI。
+派单前成本闸门：1~3 步轻活（如新建单表、改 1~2 个小文件且改动少于 50 行、简单 API/MCP 调用）由主 Agent 直接完成更省 Token。多文件改动、长文档、全仓扫描、多轮构建或测试、独立盲审再派给 Codex。
+
+当前会话入口是主 Agent，负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。批量编码、重构、补单测和深度审计优先通过 `delegate_to_codex` 派给被控 CLI。
 
 大任务用 `mode: "async"`，独立任务可并发派发，凭 `runId` 和 `action: "status"` 查询进度。续聊时传同一 `worker` 和 `resume: true`，按复杂度选 `effort: "low" | "medium" | "high"`。子 Agent 执行完毕只交付待审核结果，由主 Agent 核对 Diff 和验证结果后验收。
 

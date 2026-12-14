@@ -9,7 +9,7 @@ import {
 } from "./codex-delegate.js";
 
 import { summarizeTokenStats, formatBytes } from "./token-stats.js";
-import { formatMeasuredTokens, formatQuotaSummary } from "./token-format.js";
+import { formatCostGateHint, formatMeasuredTokens, formatQuotaSummary } from "./token-format.js";
 
 function parseArgs(argv: string[]) {
   const positionals: string[] = [];
@@ -245,6 +245,7 @@ if (cmd === "flows" || cmd === "history") {
     const resetsAt = stats.latestQuota?.resetsAt;
     const reset = resetsAt === undefined ? "" : ` · 重置时间 ${new Date(resetsAt * 1000).toLocaleString("zh-CN", { timeZoneName: "short" })}`;
     console.log([stats.quotaMeasuredRuns ? "" : "额度累计消耗暂无实测", quota].filter(Boolean).join(" · ") + reset);
+    console.log(formatCostGateHint(stats));
   }
 } else if (cmd === "workers") {
   const runId = getStr(flags, "run");

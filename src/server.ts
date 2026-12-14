@@ -704,21 +704,12 @@ function delegationStatsLine(
   return parts.join(" · ");
 }
 
-const LARGE_DIFF_FILE_THRESHOLD = 6;
-
-function largeDiffBlindReviewHint(changedFiles?: string[], workspace?: string): string {
-  const count = changedFiles?.length ?? 0;
-  if (count < LARGE_DIFF_FILE_THRESHOLD) return "";
-  const wsArg = workspace ? `, workspace="${workspace}"` : "";
-  return `\n> 💡 **大 Diff 盲审下沉建议（本次变更 ${count} 个文件）**：为避免把大量代码全文读进主会话耗尽 Token，请先调用 \`delegate_to_codex\` 派一个盲审 Worker（\`sandbox="read-only"\`, \`contextMode="blind"\`, \`worker="diff-reviewer"\`${wsArg}）审查当前 git diff 并输出精简风险报告，主 Agent 只看报告与关键片段做最终拍板。`;
-}
-
 server.registerTool(
   "delegate_to_codex",
   {
     title: "委派任务给本地 Codex CLI 自动执行并回写 agy-conductor",
     description:
-      '主 Agent（当前会话入口）仅负责需求对齐、拆解派单、Diff 与质量审核、精简汇报。长文档、全仓扫描、批量编码、重构、补单测与深度审计优先委派给本地 Codex CLI；读大量代码或审大 Diff（变更 >=6 个文件）时，先派 sandbox="read-only" + contextMode="blind" 的盲审 Worker 出精简审查报告，主 Agent 只看报告和关键片段拍板。默认异步派单，同一工作区按提交顺序运行，按复杂度选 effort="low"|"medium"|"high"。自动读取频道上下文、记录摘要并单独保存完整日志。执行结果须由主 Agent 验收。',
+      '派单前成本闸门：1~3 步轻活（如新建单表、改 1~2 个小文件且改动少于 50 行、简单 API/MCP 调用）由主 Agent 直接完成更省 Token。多文件改动、长文档、全仓扫描、多轮构建或测试、独立盲审再派给 Codex。主 Agent 负责需求对齐、拆解派单、Diff 与质量审核、精简汇报。批量编码、重构、补单测与深度审计优先委派。默认异步派单，同一工作区按提交顺序运行，按复杂度选 effort="low"|"medium"|"high"。自动读取频道上下文、记录摘要并单独保存完整日志。执行结果须由主 Agent 验收。',
     inputSchema: {
       task: z.string().optional().describe("action=run 时必填的任务指令"),
       action: z.enum(["run", "status", "list"]).optional(),
@@ -760,8 +751,7 @@ server.registerTool(
         isError: true,
         content: [{ type: "text", text: runId || worker ? "未找到匹配的 Worker 运行记录" : "请提供 runId 或 worker" }],
       };
-      const reviewHint = run.status === "review_pending" ? largeDiffBlindReviewHint(run.changedFiles, run.workspace) : "";
-      return { content: [{ type: "text", text: JSON.stringify(run, null, 2) + "\n" + delegationStatsLine(run, run.conversationKey, run.boardId) + reviewHint }], structuredContent: { run } };
+      return { content: [{ type: "text", text: JSON.stringify(run, null, 2) + "\n" + delegationStatsLine(run, run.conversationKey, run.boardId) }], structuredContent: { run } };
     }
     if (action === "list") {
       const filteredBoard = boardId ? storage.resolveBoard({ boardId }).board?.id : undefined;
@@ -830,7 +820,7 @@ server.registerTool(
       result.summary,
       !dryRun && result.runId ? delegationStatsLine(result, conversationKey, target?.id) : "",
       result.reviewRequired
-        ? `\n> ⚠️ **主 Agent 必做验收**：请先核查上述改动文件/Diff 并亲自跑一遍构建或验证，确认无误后再定稿并向用户汇报。${largeDiffBlindReviewHint(result.changedFiles, result.workspace)}`
+        ? `\n> ⚠️ **主 Agent 必做验收**：请先核查上述改动文件/Diff 并亲自跑一遍构建或验证，确认无误后再定稿并向用户汇报。`
         : "",
     ].filter((l, idx, arr) => l !== "" || (idx > 0 && arr[idx - 1] !== ""));
 

@@ -9,8 +9,9 @@ import { withRecordLock } from "./record-lock.js";
 import { listVerifiedFlows, safeCommand } from "./verified-flows.js";
 import {
   computeQuotaDelta, parseCodexTokenUsage, readLatestCodexQuota, recordTokenStat, tokenStatIdentifier,
-  reverseRolloutLines, rolloutFiles, type CodexQuotaDelta, type TokenUsage,
+  reverseRolloutLines, rolloutFiles, summarizeTokenStats, type CodexQuotaDelta, type TokenUsage,
 } from "./token-stats.js";
+import { formatCostGateHint } from "./token-format.js";
 
 export type CodexContextMode = "blind" | "standard" | "full";
 
@@ -622,10 +623,11 @@ export async function delegateToCodex(
       if (sessionId) args.push(sessionId);
       args.push("-");
       if (opts.dryRun) {
+        const costHint = formatCostGateHint(summarizeTokenStats(dataDir, { includeLatestQuota: false }));
         return {
           ...base, ok: true, codexBin, worker, sessionId: record.sessionId, forkedFrom, busyFallback,
           durationMs: Date.now() - start, exitCode: 0,
-          summary: forkSummary(forkedFrom, busyFallback) + `[DryRun] 将在 ${workspace} 执行 Codex（sandbox: ${sandbox}，contextMode: ${contextMode}）。`,
+          summary: forkSummary(forkedFrom, busyFallback) + `[DryRun] 将在 ${workspace} 执行 Codex（sandbox: ${sandbox}，contextMode: ${contextMode}）。\n${costHint}`,
           dryRunCommand: `"${codexBin}" ${args.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(" ")}`,
         };
       }

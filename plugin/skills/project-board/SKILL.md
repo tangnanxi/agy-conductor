@@ -41,11 +41,13 @@ Antigravity SessionStart 自动按工作区精确匹配频道，注入公告硬�
 - 顺手执行 CLI `agy-conductor bind --board <id> --conversation <会话ID> --workspace <目录>` 将当前新会话绑定到该频道，确保后续进度与流程记录无缝回写到同一份 `.md`。
 
 ### 5. 指挥 Codex 执行 + Antigravity 强制审核验收（禁止纯 Codex 闭环）
-当前会话入口是主 Agent，仅负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。编写长文档（README、技术方案、交接或 API 文档）、全仓扫描、批量编码、重构、补单测和深度审计均优先派给被控 CLI。默认异步返回 `runId`，同工作区按提交顺序自动接力。状态为 `queued` 时，`queuePosition` 表示当前排位，从 1 开始。需要并发时传 `serial: false`（CLI 用 `--parallel`），需要同步等待时传 `mode: "sync"`（CLI 用 `--mode sync`）。按复杂度选 `effort: "low" | "medium" | "high"`。
+派单前成本闸门：1~3 步轻活（如新建单表、改 1~2 个小文件且改动少于 50 行、简单 API/MCP 调用）由主 Agent 直接完成更省 Token。多文件改动、长文档、全仓扫描、多轮构建或测试、独立盲审再派给 Codex。
+
+当前会话入口是主 Agent，负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。批量编码、重构、补单测和深度审计优先派给被控 CLI。默认异步返回 `runId`，同工作区按提交顺序自动接力。状态为 `queued` 时，`queuePosition` 表示当前排位，从 1 开始。需要并发时传 `serial: false`（CLI 用 `--parallel`），需要同步等待时传 `mode: "sync"`（CLI 用 `--mode sync`）。按复杂度选 `effort: "low" | "medium" | "high"`。
 
 - **派活**：调用 `delegate_to_codex`，传入清晰精简的 `task`、`boardId`（或当前 `conversationId`）、`workspace`、`sandbox`（改代码用 `workspace-write`，纯 Review 用 `read-only`）以及并行隔离时传 `useWorktree: true`。
 - **强制审核验收**：子 Agent 执行成功后仅交付待审核结果。主 Agent 必须完成以下 3 步验收：
-  1. **审 Diff（大 Diff 下沉盲审）**：小改动（<=5 个文件）可直接查看变更清单与 `git diff`；如果改动涉及大量文件（>=6 个文件）或需要批量读代码，**不要把所有文件全文读进主会话上下文**——先派一个 `sandbox: "read-only"`、`contextMode: "blind"`（CLI：`--sandbox read-only --context-mode blind`）的 Codex 盲审 Worker 出精简审查报告，主 Agent 只看报告与关键代码片段做最终拍板。
+  1. **审 Diff**：查看返回的变更文件清单与关键改动（必要时读改过的文件或 `git diff`），确认没有越界改动、安全隐患或风格偏差。
   2. **亲测验证**：亲自执行构建/测试或核对关键输出。
   3. **定夺放行**：审核通过后调用 `sync_context_progress` 同步结论并向用户精简汇报。未通过则列明问题，交回 Codex 修正后复审。
 
