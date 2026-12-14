@@ -91,6 +91,7 @@ function installCapture(dir) {
 }
 
 const canonicalSkillPath = path.join(REPO_ROOT, "plugin", "skills", "project-board", "SKILL.md");
+const sopSkillPath = path.join(REPO_ROOT, "plugin", "skills", "sop-doc-verify", "SKILL.md");
 const codexSkillPath = path.join(REPO_ROOT, "codex-plugin", "skills", "pinboard", "SKILL.md");
 const logoPath = path.join(REPO_ROOT, "codex-plugin", "assets", "logo.svg");
 
@@ -141,6 +142,7 @@ if (targets.includes("antigravity")) {
   );
   copyFileSafe(path.join(REPO_ROOT, "plugin", "hooks", "session-context.mjs"), path.join(agyDir, "hooks", "session-context.mjs"));
   copyFileSafe(canonicalSkillPath, path.join(agyDir, "skills", "project-board", "SKILL.md"));
+  copyFileSafe(sopSkillPath, path.join(agyDir, "skills", "sop-doc-verify", "SKILL.md"));
   copyFileSafe(logoPath, path.join(agyDir, "assets", "logo.svg"));
 }
 
