@@ -13,7 +13,7 @@ import {
   providersConfigPath,
   syncBoardToCloud,
 } from "./cloud-sync.js";
-import { delegateToCodex, getWorkerRun, listWorkerRuns } from "./codex-delegate.js";
+import { delegateToCodex, getWorkerRun, listWorkerRuns, runnerNames, type AgentRunner } from "./codex-delegate.js";
 
 import { summarizeTokenStats, formatBytes, formatTokenCount, tokenStatIdentifier, type CodexQuotaDelta, type TokenUsage } from "./token-stats.js";
 import { formatMeasuredTokens, quotaWindowLabel, remainingQuotaPercent } from "./token-format.js";
@@ -44,6 +44,7 @@ function loadAppHtml(): string {
 }
 
 interface SnapshotOptions {
+  includeLatestQuota?: boolean;
   boardId?: string;
   conversationId?: string;
   conversationTitle?: string;
@@ -67,7 +68,7 @@ function buildSnapshot(opts: SnapshotOptions = {}) {
     revision: storage.getRevision(),
     boards,
     activeBoard: resolved.board,
-    tokenStats: resolved.board ? summarizeTokenStats(dataDir, { boardId: resolved.board.id }) : undefined,
+    tokenStats: resolved.board ? summarizeTokenStats(dataDir, { boardId: resolved.board.id, includeLatestQuota: opts.includeLatestQuota }) : undefined,
     cloudProviders: listCloudProviders(storage.dataDir),
     cloudSuggestions: storage.readSessionSuggestions(effectiveConversationId),
     providersConfigPath: providersConfigPath(storage.dataDir),
@@ -670,19 +671,20 @@ if (process.env.AGY_FULL_MCP_TOOLS === "1") server.registerTool(
 );
 
 function delegationStatsLine(
-  run: { usage?: TokenUsage; quota?: CodexQuotaDelta; rawLogBytes?: number; summaryBytes?: number; status?: string },
+  run: { runner?: AgentRunner; usage?: TokenUsage; quota?: CodexQuotaDelta; rawLogBytes?: number; summaryBytes?: number; status?: string },
   conversationKey?: string, boardId?: string,
 ): string {
   const usage = run.usage;
+  const name = runnerNames[run.runner ?? "codex"];
   const parts = [];
   if (usage) {
     const details = [
       ["in", usage.inputTokens], ["cached", usage.cachedInputTokens], ["out", usage.outputTokens],
     ] as const;
     const breakdown = details.flatMap(([key, value]) => value === undefined ? [] : [`${key} ${formatTokenCount(value)}`]);
-    parts.push(`Codex 实耗 ${formatTokenCount(usage.totalTokens)} tokens${breakdown.length ? `（${breakdown.join(" / ")}）` : ""}`);
+    parts.push(`${name} 实耗 ${formatTokenCount(usage.totalTokens)} tokens${breakdown.length ? `（${breakdown.join(" / ")}）` : ""}`);
   } else {
-    parts.push(run.status === "running" ? "Codex 运行中，待返回 usage" : "Codex 未返回 usage");
+    parts.push(run.status === "running" ? `${name} 运行中，待返回 usage` : `${name} 未返回 usage`);
   }
   if (run.rawLogBytes !== undefined && run.summaryBytes !== undefined) {
     parts.push(`日志 ${formatBytes(run.rawLogBytes)} → ${formatBytes(run.summaryBytes)}`);
@@ -716,12 +718,13 @@ function largeDiffBlindReviewHint(changedFiles?: string[], workspace?: string): 
 server.registerTool(
   "delegate_to_codex",
   {
-    title: "委派任务给本地 Codex CLI 自动执行并回写 agy-conductor",
+    title: "委派任务给本地 Codex 或 Claude CLI 并回写 agy-conductor",
     description:
       '派单前成本闸门：1~3 步轻活（如新建单表、改 1~2 个小文件且改动少于 50 行、简单 API/MCP 调用）由主 Agent 直接完成更省 Token。多文件改动、长文档、全仓扫描、多轮构建或测试、独立盲审再派给 Codex。主 Agent（当前会话入口）仅负责需求对齐、拆解派单、Diff 与质量审核、精简汇报。长文档、全仓扫描、批量编码、重构、补单测与深度审计优先委派给本地 Codex CLI；读大量代码或审大 Diff（变更 >=6 个文件）时，先派 sandbox="read-only" + contextMode="blind" 的盲审 Worker 出精简审查报告，主 Agent 只看报告和关键片段拍板。默认异步派单，同一工作区按提交顺序运行，按复杂度选 effort="low"|"medium"|"high"。自动读取频道上下文、记录摘要并单独保存完整日志。执行结果须由主 Agent 验收。',
     inputSchema: {
       task: z.string().optional().describe("action=run 时必填的任务指令"),
       action: z.enum(["run", "status", "list"]).optional(),
+      runner: z.enum(["codex", "claude"]).optional().describe("派单使用的本地 CLI，默认 codex"),
       mode: z.enum(["sync", "async"]).default("async"),
       serial: z.boolean().optional().describe("异步派单默认串行，传 false 允许同工作区并发"),
       worker: z.string().optional(),
@@ -744,22 +747,23 @@ server.registerTool(
       model: z.string().optional().describe("可选：覆盖 Codex 默认模型"),
       useWorktree: z.boolean().optional().describe("可选：为 true 时启用 codex exec --worktree 独立工作树隔离（适合并行多任务）"),
       timeoutSec: z.number().int().min(30).max(900).optional().describe("超时秒数，默认 300 秒"),
-      dryRun: z.boolean().optional().describe("为 true 时仅探测本机 codex 并预览将执行的命令，不实际运行"),
+      dryRun: z.boolean().optional().describe("探测所选 CLI 并预览命令与派单成本"),
       conversationId: z.string().optional().describe("当前对话 ID"),
       conversationTitle: z.string().optional().describe("当前对话标题"),
     },
     _meta: UI_RESULT_META,
   },
   async ({
-    task, boardId, workspace, sandbox, contextMode, model, useWorktree, timeoutSec, dryRun,
+    task, boardId, workspace, sandbox, contextMode, model, useWorktree, timeoutSec, dryRun, runner = "codex",
     conversationId, conversationTitle, action = "run", mode, serial, worker, resume, fork, onBusy, sessionId, runId, effort, status, limit,
   }) => {
     if (action === "status") {
-      const run = getWorkerRun(dataDir, { runId, worker });
-      if (!run) return {
+      const record = getWorkerRun(dataDir, { runId, worker });
+      if (!record) return {
         isError: true,
         content: [{ type: "text", text: runId || worker ? "未找到匹配的 Worker 运行记录" : "请提供 runId 或 worker" }],
       };
+      const run = { ...record, runner: record.runner ?? "codex" };
       const reviewHint = run.status === "review_pending" ? largeDiffBlindReviewHint(run.changedFiles, run.workspace) : "";
       return { content: [{ type: "text", text: JSON.stringify(run, null, 2) + "\n" + delegationStatsLine(run, run.conversationKey, run.boardId) + reviewHint }], structuredContent: { run } };
     }
@@ -769,8 +773,8 @@ server.registerTool(
         .filter(row => (!worker || row.worker === worker) && (!runId || row.runId === runId))
         .slice(0, limit ?? 40)
         .map(row => ({
-          runId: row.runId, worker: row.worker, status: row.status, sessionId: row.sessionId, forkedFrom: row.forkedFrom,
-          effort: row.effort, taskPreview: row.taskPreview, changedFiles: row.changedFiles?.length ?? 0,
+          runId: row.runId, worker: row.worker, runner: row.runner ?? "codex", status: row.status, sessionId: row.sessionId, forkedFrom: row.forkedFrom,
+          effort: row.effort, taskPreview: row.taskPreview, changedFiles: row.changedFileCount ?? row.changedFiles?.length ?? 0,
           durationMs: row.durationMs,
         }));
       return { content: [{ type: "text", text: JSON.stringify(workers, null, 2) }], structuredContent: { workers } };
@@ -788,6 +792,7 @@ server.registerTool(
     const conversationKey = conversationId && tokenStatIdentifier(conversationId);
     const result = await delegateToCodex(storage.dataDir, target, {
       task,
+      runner,
       workspace,
       sandbox,
       contextMode,
@@ -808,13 +813,15 @@ server.registerTool(
     const updatedBoard = target && !dryRun && result.runId ? storage.getBoard(target.id) : null;
     const snapshot = buildSnapshot({
       boardId: updatedBoard?.id,
+      includeLatestQuota: runner === "codex" && !dryRun,
       conversationId,
       conversationTitle,
       workspace: result.workspace,
     });
 
+    const name = runnerNames[runner];
     const textLines = [
-      `${dryRun && result.ok ? "Codex 命令预览" : result.ok ? "⏳ Codex 执行完毕（待主 Agent 审核验收）" : "❌ Codex 执行失败"}（耗时 ${Math.round(
+      `${dryRun && result.ok ? `${name} 命令预览` : result.ok ? `⏳ ${name} 执行完毕（待主 Agent 审核验收）` : `❌ ${name} 执行失败`}（耗时 ${Math.round(
         result.durationMs / 1000
       )}s，目录：${result.workspace}，sandbox：${result.sandbox}，contextMode：${result.contextMode}${useWorktree ? "，worktree 隔离" : ""}）`,
       updatedBoard ? `已记录执行状态到频道「${updatedBoard.title}」：${updatedBoard.filePath}` : "",
@@ -826,7 +833,7 @@ server.registerTool(
         : "",
       result.diffStat ? `\n### Diff 统计\n\`\`\`\n${result.diffStat}\n\`\`\`` : "",
       ``,
-      `### Codex 执行摘要`,
+      `### ${name} 执行摘要`,
       result.summary,
       !dryRun && result.runId ? delegationStatsLine(result, conversationKey, target?.id) : "",
       result.reviewRequired

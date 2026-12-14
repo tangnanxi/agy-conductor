@@ -4,11 +4,12 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { atomicJson } from "../plugin/hooks/flow-core.mjs";
 import { workspaceKey } from "./verified-flows.js";
-import type { CodexContextMode, CodexEffort, CodexSandboxMode } from "./codex-delegate.js";
+import type { AgentRunner, CodexContextMode, CodexEffort, CodexSandboxMode } from "./codex-delegate.js";
 import { withRecordLock } from "./record-lock.js";
 import { remainingQuotaPercent } from "./token-format.js";
 
 export { formatBytes, formatTokenCount } from "./token-format.js";
+export type { AgentRunner } from "./codex-delegate.js";
 
 export interface TokenUsage {
   inputTokens?: number;
@@ -33,6 +34,7 @@ export interface CodexQuotaDelta {
 }
 
 export interface TokenStatRecord {
+  runner?: AgentRunner;
   runId: string;
   worker: string;
   boardId?: string;
@@ -146,6 +148,18 @@ function count(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+export function parseClaudeTokenUsage(usage?: {
+  input_tokens?: unknown; cache_read_input_tokens?: unknown; output_tokens?: unknown;
+}): TokenUsage | undefined {
+  const input = count(usage?.input_tokens);
+  const output = count(usage?.output_tokens);
+  if (input === undefined || output === undefined) return undefined;
+  return {
+    inputTokens: input, cachedInputTokens: count(usage?.cache_read_input_tokens),
+    outputTokens: output, totalTokens: input + output, source: "json_usage",
+  };
+}
+
 export function parseCodexTokenUsage(rawStdout: string, rawStderr: string): TokenUsage | undefined {
   let sum: TokenUsage | undefined;
   let logTotal: number | undefined;
@@ -190,6 +204,7 @@ export function tokenStatIdentifier(value: string): string {
 export function recordTokenStat(dataDir: string, record: TokenStatRecord): void {
   const file = path.join(dataDir, ".token-stats.json");
   const row: TokenStatRecord = {
+    runner: record.runner ?? "codex",
     runId: record.runId, workspace: workspaceKey(record.workspace), worker: tokenStatIdentifier(record.worker),
     sandbox: record.sandbox, contextMode: record.contextMode, effort: record.effort,
     ok: record.ok, durationMs: record.durationMs, recordedAt: record.recordedAt,
@@ -206,6 +221,7 @@ export function recordTokenStat(dataDir: string, record: TokenStatRecord): void 
 }
 
 interface StatFilters {
+  runner?: AgentRunner;
   conversationKey?: string;
   boardId?: string;
   conversationId?: string;
@@ -221,7 +237,7 @@ export function summarizeTokenStats(dataDir: string, filters: StatFilters = {}, 
   const worker = filters.worker && tokenStatIdentifier(filters.worker);
   const workspace = filters.workspace && workspaceKey(filters.workspace);
   const since = filters.days === undefined ? undefined : Date.now() - filters.days * 86_400_000;
-  const latest = includeLatestQuota ? readLatestCodexQuota() : undefined;
+  const latest = includeLatestQuota && filters.runner !== "claude" ? readLatestCodexQuota() : undefined;
   const summary = {
     runCount: 0, okCount: 0, failedCount: 0, totalDurationMs: 0, measuredRuns: 0,
     inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, totalTokens: 0,
@@ -230,7 +246,8 @@ export function summarizeTokenStats(dataDir: string, filters: StatFilters = {}, 
     latestQuota: latest && { ...latest, remainingPercent: remainingQuotaPercent(latest.usedPercent) },
   };
   for (const row of readRecords(path.join(dataDir, ".token-stats.json"))) {
-    if ((board && row.boardId !== board) || (conversation && row.conversationId !== conversation) ||
+    if ((filters.runner && (row.runner ?? "codex") !== filters.runner) ||
+        (board && row.boardId !== board) || (conversation && row.conversationId !== conversation) ||
         (worker && row.worker !== worker) || (workspace && row.workspace !== workspace) ||
         (since !== undefined && Date.parse(row.recordedAt) < since)) continue;
     summary.runCount++;

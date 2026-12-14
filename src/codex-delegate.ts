@@ -8,12 +8,14 @@ import { BoardStorage, extractBoardContext, type Board } from "./storage.js";
 import { withRecordLock } from "./record-lock.js";
 import { listVerifiedFlows, safeCommand } from "./verified-flows.js";
 import {
-  computeQuotaDelta, parseCodexTokenUsage, readLatestCodexQuota, recordTokenStat, tokenStatIdentifier,
+  computeQuotaDelta, parseClaudeTokenUsage, parseCodexTokenUsage, readLatestCodexQuota, recordTokenStat, tokenStatIdentifier,
   reverseRolloutLines, rolloutFiles, summarizeTokenStats, type CodexQuotaDelta, type TokenUsage,
 } from "./token-stats.js";
 import { formatCostGateHint } from "./token-format.js";
 
 export type CodexContextMode = "blind" | "standard" | "full";
+export type AgentRunner = "codex" | "claude";
+export const runnerNames = { codex: "Codex", claude: "Claude" } as const;
 
 export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -23,6 +25,7 @@ export type CodexOnBusy = "block" | "fork";
 export type WorkerRunStatus = "queued" | "running" | "review_pending" | "failed" | "timed_out";
 
 export interface WorkerRunRecord {
+  runner?: AgentRunner;
   runId: string;
   worker: string;
   sessionId?: string;
@@ -46,6 +49,7 @@ export interface WorkerRunRecord {
   taskPreview: string;
   summary?: string;
   changedFiles?: string[];
+  changedFileCount?: number;
   diffStat?: string;
   logPath: string;
   resumedFrom?: string;
@@ -53,6 +57,7 @@ export interface WorkerRunRecord {
 }
 
 export interface DelegateToCodexOptions {
+  runner?: AgentRunner;
   task: string;
   workspace?: string;
   sandbox?: CodexSandboxMode;
@@ -75,6 +80,7 @@ export interface DelegateToCodexOptions {
 }
 
 export interface DelegateToCodexResult {
+  runner?: AgentRunner;
   ok: boolean;
   reviewRequired: boolean;
   codexBin?: string;
@@ -90,6 +96,7 @@ export interface DelegateToCodexResult {
   summary: string;
   diffStat?: string;
   changedFiles?: string[];
+  changedFileCount?: number;
   logPath?: string;
   dryRunCommand?: string;
   runId?: string;
@@ -118,18 +125,11 @@ function getAugmentedEnv(): NodeJS.ProcessEnv {
   return { ...process.env, PATH: parts.join(path.delimiter) };
 }
 
-export function findCodexBinary(): string | null {
-  // 1. Explicit env override
-  const envBin = process.env.CODEX_CLI_PATH?.trim();
-  if (envBin && fs.existsSync(envBin)) {
-    return envBin;
-  }
-
-  // 2. PATH lookup
+function findBinaryOnPath(name: AgentRunner, env: NodeJS.ProcessEnv): string | null {
   try {
     const cmd = process.platform === "win32" ? "where" : "which";
-    const out = execFileSync(cmd, ["codex"], {
-      env: getAugmentedEnv(),
+    const out = execFileSync(cmd, [name], {
+      env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
@@ -139,14 +139,29 @@ export function findCodexBinary(): string | null {
   } catch {
     // not in PATH
   }
+  return null;
+}
 
-  // 3. macOS ChatGPT Desktop bundled Codex CLI
+export function findCodexBinary(): string | null {
+  const override = process.env.CODEX_CLI_PATH?.trim();
+  if (override && fs.existsSync(override)) return override;
+  const found = findBinaryOnPath("codex", getAugmentedEnv());
+  if (found) return found;
   const macBundled = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
   if (fs.existsSync(macBundled)) {
     return macBundled;
   }
 
   return null;
+}
+
+export function findClaudeBinary(): string | null {
+  const override = process.env.CLAUDE_CLI_PATH?.trim();
+  if (override && fs.existsSync(override)) return override;
+  const found = findBinaryOnPath("claude", process.env);
+  if (found) return found;
+  const local = path.join(os.homedir(), ".local", "bin", "claude");
+  return fs.existsSync(local) ? local : null;
 }
 
 function readRecords<T>(file: string): T[] {
@@ -278,9 +293,9 @@ function buildCodexPrompt(
   return sections.join("\n\n");
 }
 
-function collectGitDiffSummary(workspace: string): { changedFiles: string[]; diffStat: string } {
+function collectGitDiffSummary(workspace: string) {
   try {
-    const statusOut = execFileSync("git", ["-C", workspace, "status", "--short"], {
+    const statusOut = execFileSync("git", ["-C", workspace, "status", "--short", "--untracked-files=all"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
@@ -290,25 +305,24 @@ function collectGitDiffSummary(workspace: string): { changedFiles: string[]; dif
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter(Boolean)
-          .slice(0, 30)
       : [];
     const diffStat = execFileSync("git", ["-C", workspace, "diff", "--stat"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 3000,
     }).trim();
-    return { changedFiles, diffStat };
+    return { changedFiles: changedFiles.slice(0, 30), changedFileCount: changedFiles.length, diffStat };
   } catch {
-    return { changedFiles: [], diffStat: "" };
+    return { changedFiles: [], changedFileCount: 0, diffStat: "" };
   }
 }
 
-function extractCompactSummary(lastMessage: string, rawStdout: string, rawStderr: string, maxChars = 2000): string {
+function extractCompactSummary(lastMessage: string, rawStdout: string, rawStderr: string, maxChars: number, runner: AgentRunner): string {
   const primary = lastMessage.trim();
   if (primary) {
     return primary.length > maxChars ? `${primary.slice(0, maxChars)}\n…(已截断，完整内容见日志)` : primary;
   }
-  const fallback = (rawStdout.trim() || rawStderr.trim() || "Codex 未输出摘要").slice(-maxChars);
+  const fallback = (rawStdout.trim() || rawStderr.trim() || `${runnerNames[runner]} 未输出摘要`).slice(-maxChars);
   return fallback;
 }
 
@@ -331,12 +345,12 @@ const validSessionId = (value: unknown): value is string =>
 type BusyOptions = { worker?: string; sessionsRoot?: string };
 type BusyState = { busy: boolean; reason?: string };
 
-function sessionBusy(rows: WorkerRunRecord[], sessionId: string, opts: BusyOptions): BusyState {
-  if (rows.some(row => pending(row) &&
+function sessionBusy(rows: WorkerRunRecord[], sessionId: string, opts: BusyOptions, runner: AgentRunner = "codex"): BusyState {
+  if (rows.some(row => (row.runner ?? "codex") === runner && pending(row) &&
       (row.sessionId === sessionId || (opts.worker && row.worker === opts.worker)))) {
     return { busy: true, reason: "已有 Worker 正在运行" };
   }
-  if (sessionId.length < 8 || /[\/\\]/u.test(sessionId)) return { busy: false };
+  if (runner !== "codex" || sessionId.length < 8 || /[\/\\]/u.test(sessionId)) return { busy: false };
 
   const root = opts.sessionsRoot ?? path.join(os.homedir(), ".codex", "sessions");
   let latest: { file: string; mtime: number } | undefined;
@@ -423,7 +437,22 @@ export async function runDetachedWorker(file: string): Promise<DelegateToCodexRe
   if (!ownsRun) return;
   fs.rmSync(file, { force: true });
   job.record.pid = process.pid;
-  return runCodexWorker(job);
+  const result = await runCodexWorker(job);
+  notifyWorkerCompletion(result);
+  return result;
+}
+
+function notifyWorkerCompletion(record: DelegateToCodexResult): void {
+  if (process.platform !== "darwin" || process.env.AGY_NO_NOTIFY === "1") return;
+  const worker = record.worker?.replace(/\s+/g, " ").slice(0, 80);
+  const files = record.changedFileCount ?? record.changedFiles?.length ?? 0;
+  const message = `${record.runner ?? "codex"}/${worker} · ${record.status} · ${Math.round(record.durationMs / 1000)}s · 改动 ${files} 个文件`;
+  const script = "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run";
+  try {
+    const notification = spawn("osascript", ["-e", script, message, "agy-conductor"], { stdio: "ignore" });
+    notification.on("error", () => {});
+    notification.unref();
+  } catch { /* Notifications are best effort. */ }
 }
 
 function drainLocked(rows: WorkerRunRecord[], queue: WorkerJob[], workspace: string): void {
@@ -462,12 +491,13 @@ export async function runCodexWorker(job: WorkerJob): Promise<DelegateToCodexRes
 
 async function executeCodexWorker(job: WorkerJob): Promise<DelegateToCodexResult> {
   const { dataDir, record, codexBin, args, lastMsgPath, prompt, timeoutMs } = job;
-  const { runId, worker, logPath, workspace, sandbox, contextMode, pid } = record;
+  const { runner = "codex", runId, worker, logPath, workspace, sandbox, contextMode, pid } = record;
+  const name = runnerNames[runner];
   let stdout = "";
   let stderr = "";
   let timedOut = false;
   let spawnError: string | undefined;
-  const beforeQuota = readLatestCodexQuota();
+  const beforeQuota = runner === "codex" ? readLatestCodexQuota() : undefined;
   const quotaStart = Date.now();
   const child = spawn(codexBin, args, {
     cwd: workspace,
@@ -491,24 +521,39 @@ async function executeCodexWorker(job: WorkerJob): Promise<DelegateToCodexResult
   clearTimeout(killTimer);
 
   let lastMessage = "";
-  try { lastMessage = fs.readFileSync(lastMsgPath, "utf8"); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") stderr += "\n" + String(error);
-  } finally {
-    fs.rmSync(lastMsgPath, { force: true });
+  let sessionId = record.sessionId;
+  let usage: TokenUsage | undefined;
+  let quota: CodexQuotaDelta | undefined;
+  let resultError = false;
+  if (runner === "claude") {
+    try {
+      const response = JSON.parse(stdout);
+      if (validSessionId(response?.session_id)) sessionId = response.session_id;
+      usage = parseClaudeTokenUsage(response?.usage);
+      lastMessage = typeof response?.result === "string" ? response.result : "";
+      resultError = response?.is_error === true || typeof response?.result !== "string";
+    } catch {
+      resultError = true;
+    }
+    if (resultError && !lastMessage) lastMessage = stderr.trim() || "Claude 未返回有效的 JSON 结果，请查看完整日志。";
+  } else {
+    try { lastMessage = fs.readFileSync(lastMsgPath, "utf8"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") stderr += "\n" + String(error);
+    } finally { fs.rmSync(lastMsgPath, { force: true }); }
+    sessionId = extractSessionId(stdout, stderr) ?? sessionId;
+    usage = parseCodexTokenUsage(stdout, stderr);
+    quota = computeQuotaDelta(beforeQuota, readLatestCodexQuota(undefined, sessionId, quotaStart));
   }
-
-  const sessionId = extractSessionId(stdout, stderr) ?? record.sessionId;
-  const afterQuota = readLatestCodexQuota(undefined, sessionId, quotaStart);
-  const ok = !timedOut && exitCode === 0;
+  const ok = !timedOut && exitCode === 0 && !resultError;
   const status = timedOut ? "timed_out" : ok ? "review_pending" : "failed";
   const gitInfo = sandbox !== "read-only" ? collectGitDiffSummary(workspace) : { changedFiles: [], diffStat: "" };
   const durationMs = Date.now() - Date.parse(record.startedAt);
-  const output = extractCompactSummary(lastMessage, stdout, stderr, timedOut ? 800 : 2000);
-  const summary = forkSummary(record.forkedFrom, job.busyFallback) + (timedOut ? `Codex 执行超时（>${timeoutMs / 1000}s），已终止。部分输出：\n${output}`
-    : spawnError ? `启动 Codex CLI 失败：${spawnError}` : output);
+  const output = extractCompactSummary(lastMessage, runner === "codex" ? stdout : "", stderr, timedOut ? 800 : 2000, runner);
+  const summary = forkSummary(record.forkedFrom, job.busyFallback) + (timedOut ? `${name} 执行超时（>${timeoutMs / 1000}s），已终止。部分输出：\n${output}`
+    : spawnError ? `启动 ${name} CLI 失败：${spawnError}` : output);
   const logContent = [
-    `=== agy-conductor Codex Delegation (${runId}) ===`,
+    `=== agy-conductor ${name} Delegation (${runId}) ===`,
     `Time: ${record.startedAt}`,
     `Sandbox: ${sandbox}`,
     `ContextMode: ${contextMode}`,
@@ -520,14 +565,13 @@ async function executeCodexWorker(job: WorkerJob): Promise<DelegateToCodexResult
   ].join("\n");
   fs.writeFileSync(logPath, logContent, { mode: 0o600 });
   const metrics = {
-    quota: computeQuotaDelta(beforeQuota, afterQuota),
-    usage: parseCodexTokenUsage(stdout, stderr),
+    quota, usage,
     rawLogBytes: Buffer.byteLength(logContent, "utf8"),
     summaryBytes: Buffer.byteLength(summary, "utf8"),
   };
   const finishedAt = new Date().toISOString();
   recordTokenStat(dataDir, {
-    runId, worker, boardId: record.boardId, conversationId: job.workflow?.conversationId,
+    runner, runId, worker, boardId: record.boardId, conversationId: job.workflow?.conversationId,
     workspace, sandbox, contextMode, effort: record.effort, ok, durationMs, recordedAt: finishedAt, ...metrics,
   });
   saveWorker(dataDir, {
@@ -541,17 +585,40 @@ async function executeCodexWorker(job: WorkerJob): Promise<DelegateToCodexResult
       updateWorkers(dataDir, () => storage.logWorkflowEvent({
         ...job.workflow,
         boardId: record.boardId,
-        flow: `Codex 委派：${record.taskPreview}`,
+        flow: `${name} 委派：${record.taskPreview}`,
         result: `${ok ? "⏳ 待审核" : "⚠️ 失败"} (${Math.round(durationMs / 1000)}s, contextMode: ${contextMode}) ${runId} ${safeCommand(summary.split("\n")[0])?.slice(0, 180) ?? ""}`,
-        source: "Codex",
+        source: name,
       }));
     }
   }
   return {
-    ok, reviewRequired: ok, codexBin, workspace, sandbox, contextMode, durationMs,
+    ok, reviewRequired: ok, runner, codexBin, workspace, sandbox, contextMode, durationMs,
     exitCode, summary, ...gitInfo, ...metrics, logPath, runId, worker, status, sessionId, pid,
     forkedFrom: record.forkedFrom, busyFallback: job.busyFallback,
   };
+}
+
+function buildRunnerArgs(record: WorkerRunRecord, model: string | undefined, lastMsgPath: string): string[] {
+  const { sandbox, workspace, useWorktree, forkedFrom, effort } = record;
+  const sessionId = forkedFrom ?? record.sessionId;
+  if (record.runner === "claude") {
+    const modes = { "read-only": "plan", "workspace-write": "acceptEdits", "danger-full-access": "bypassPermissions" };
+    const args = ["-p", "--output-format", "json", "--permission-mode", modes[sandbox]];
+    if (model) args.push("--model", model);
+    if (effort) args.push("--effort", effort);
+    if (sessionId) args.push("--resume", sessionId);
+    if (forkedFrom) args.push("--fork-session");
+    return args;
+  }
+  const args = sessionId ? ["exec", forkedFrom ? "fork" : "resume"] : ["exec", "-C", workspace, "-s", sandbox];
+  args.push("--skip-git-repo-check", "--json", "-o", lastMsgPath);
+  if (sessionId) args.push("-c", `sandbox_mode=${sandbox}`);
+  if (useWorktree && (!sessionId || forkedFrom)) args.push("--worktree");
+  if (model) args.push("-m", model);
+  if (effort) args.push("-c", `model_reasoning_effort=${effort}`);
+  if (sessionId) args.push(sessionId);
+  args.push("-");
+  return args;
 }
 
 export async function delegateToCodex(
@@ -560,11 +627,15 @@ export async function delegateToCodex(
   opts: DelegateToCodexOptions,
 ): Promise<DelegateToCodexResult> {
   const start = Date.now();
+  const runner = opts.runner ?? "codex";
+  const name = runnerNames[runner];
   const workspace = path.resolve(opts.workspace?.trim() || board?.workspaces?.[0] ||
     board?.projects?.find(project => project.localPath)?.localPath || process.cwd());
   const needsTarget = opts.resume || opts.fork;
   const history = needsTarget && opts.sessionId === undefined && !(opts.resume && opts.fork)
-    ? listWorkerRuns(dataDir).filter(row => validSessionId(row.sessionId)) : [];
+    ? readRecords<WorkerRunRecord>(path.join(dataDir, ".workers.json"))
+        .filter(row => (row.runner ?? "codex") === runner && validSessionId(row.sessionId))
+        .sort((a, b) => b.startedAt.localeCompare(a.startedAt)) : [];
   const previous = history.find(row => opts.worker?.trim() && row.worker === opts.worker.trim())
     ?? history.find(row => row.workspace === workspace);
   const sessionId = opts.sessionId ?? previous?.sessionId;
@@ -572,28 +643,29 @@ export async function delegateToCodex(
   const contextMode = opts.contextMode ?? (sandbox === "read-only" ? "blind" : "standard");
   if (!["blind", "standard", "full"].includes(contextMode)) throw new Error("无效的 contextMode");
   const useWorktree = opts.useWorktree ?? previous?.useWorktree ?? false;
-  const base = { workspace, sandbox, contextMode, reviewRequired: false };
+  const base = { runner, workspace, sandbox, contextMode, reviewRequired: false };
   const failure = (summary: string): DelegateToCodexResult => ({
     ...base, ok: false, status: "failed", durationMs: Date.now() - start, exitCode: null, summary,
   });
   if (opts.fork && opts.resume) return failure("fork 和 resume 不能同时启用。");
   if ((needsTarget || opts.sessionId !== undefined) && !validSessionId(sessionId)) {
-    return failure("未找到有效的 Codex sessionId，请先启动会话或显式提供 sessionId。");
+    return failure(`未找到有效的 ${name} sessionId，请先启动会话或显式提供 sessionId。`);
   }
-  const codexBin = findCodexBinary();
-  if (!codexBin) return failure("未找到 codex CLI，请安装 Codex CLI 或设置 CODEX_CLI_PATH。");
+  if (runner === "claude" && useWorktree) return failure("Claude 派单请通过 workspace 指定已创建的独立工作树。");
+  const codexBin = runner === "claude" ? findClaudeBinary() : findCodexBinary();
+  if (!codexBin) return failure(`未找到 ${runner} CLI，请安装 ${name} CLI 或设置 ${runner.toUpperCase()}_CLI_PATH。`);
 
   const worker = opts.worker?.trim() || previous?.worker || path.basename(workspace) || "default";
   dataDir = path.resolve(dataDir);
-  const runId = `codex-${randomUUID()}`;
+  const runId = `${runner}-${randomUUID()}`;
   const runsDir = path.join(dataDir, ".runs");
   const logPath = path.join(runsDir, `${runId}.log`);
   const lastMsgPath = path.join(runsDir, `.${runId}-last.txt`);
   const record: WorkerRunRecord = {
-    runId, worker, boardId: board?.id, workspace, sandbox, contextMode,
+    runner, runId, worker, boardId: board?.id, workspace, sandbox, contextMode,
     conversationKey: opts.workflow?.conversationId && tokenStatIdentifier(opts.workflow.conversationId),
     effort: opts.effort, useWorktree, status: "running", startedAt: new Date(start).toISOString(),
-    taskPreview: safeCommand(opts.task.split("\n")[0])?.slice(0, 80) || "Codex 任务",
+    taskPreview: safeCommand(opts.task.split("\n")[0])?.slice(0, 80) || `${name} 任务`,
     logPath, pid: process.pid,
   };
   const asyncMode = opts.mode !== "sync";
@@ -602,10 +674,10 @@ export async function delegateToCodex(
   let queuePosition = 0;
   try {
     const result = updateWorkers(dataDir, (rows, queue): DelegateToCodexResult | undefined => {
-      const busy = opts.resume && sessionId
-        ? sessionBusy(rows, sessionId, { worker: opts.worker?.trim() || previous?.worker }) : undefined;
+      const busy = sessionId && !opts.fork
+        ? sessionBusy(rows, sessionId, { worker: opts.worker?.trim() || previous?.worker }, runner) : undefined;
       if (busy?.busy && opts.onBusy !== "fork") {
-        return failure(`目标会话正忙（${busy.reason}）。请等待完成，或改用 fork: true / onBusy: "fork"；并行写代码时配合 useWorktree: true。`);
+        return failure(`目标会话正忙（${busy.reason}）。请等待完成，或改用 fork: true / onBusy: "fork"；并行写代码时请使用独立工作树。`);
       }
       const busyFallback = busy?.busy ? "forked" : undefined;
       if (opts.fork || busyFallback) record.forkedFrom = sessionId;
@@ -614,20 +686,13 @@ export async function delegateToCodex(
         record.resumedFrom = previous?.runId ?? sessionId;
       }
       const { forkedFrom } = record;
-      const args = sessionId ? ["exec", record.forkedFrom ? "fork" : "resume"] : ["exec", "-C", workspace, "-s", sandbox];
-      args.push("--skip-git-repo-check", "--json", "-o", lastMsgPath);
-      if (sessionId) args.push("-c", `sandbox_mode=${sandbox}`);
-      if (useWorktree && (!sessionId || record.forkedFrom)) args.push("--worktree");
-      if (opts.model?.trim()) args.push("-m", opts.model.trim());
-      if (opts.effort) args.push("-c", `model_reasoning_effort=${opts.effort}`);
-      if (sessionId) args.push(sessionId);
-      args.push("-");
+      const args = buildRunnerArgs(record, opts.model?.trim(), lastMsgPath);
       if (opts.dryRun) {
-        const costHint = formatCostGateHint(summarizeTokenStats(dataDir, { includeLatestQuota: false }));
+        const costHint = formatCostGateHint(summarizeTokenStats(dataDir, { runner, includeLatestQuota: false }), name);
         return {
           ...base, ok: true, codexBin, worker, sessionId: record.sessionId, forkedFrom, busyFallback,
           durationMs: Date.now() - start, exitCode: 0,
-          summary: forkSummary(forkedFrom, busyFallback) + `[DryRun] 将在 ${workspace} 执行 Codex（sandbox: ${sandbox}，contextMode: ${contextMode}）。\n${costHint}`,
+          summary: forkSummary(forkedFrom, busyFallback) + `[DryRun] 将在 ${workspace} 执行 ${name}（sandbox: ${sandbox}，contextMode: ${contextMode}）。\n${costHint}`,
           dryRunCommand: `"${codexBin}" ${args.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(" ")}`,
         };
       }

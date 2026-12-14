@@ -61,3 +61,56 @@ export function recordVerifiedFlow(dataDir, entry) {
   atomicJson(file, rows.filter(r => { if (!counts.has(r.workspace) && counts.size >= 60) return false; const n = counts.get(r.workspace) || 0; counts.set(r.workspace,n+1); return n < 15; }));
   return row;
 }
+
+function removeOwner(lock, owner) {
+  try {
+    fs.unlinkSync(path.join(lock, owner));
+    fs.rmdirSync(lock);
+  } catch (error) {
+    // Another writer may already have replaced the empty directory with its own lock.
+    if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code ?? "")) throw error;
+  }
+}
+
+export function withRecordLock(file, update) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const lock = file + ".lock";
+  const owner = `${process.pid}-${randomUUID()}`;
+  const staging = `${lock}.${owner}`;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 5000;
+  fs.mkdirSync(staging, { mode: 0o700 });
+  try {
+    // Publish an already populated directory. A live owner's directory cannot be replaced.
+    fs.writeFileSync(path.join(staging, owner), "", { mode: 0o600 });
+    for (;;) {
+      try {
+        fs.renameSync(staging, lock);
+        break;
+      } catch (error) {
+        if (!["ENOTEMPTY", "EEXIST", "EPERM", "EACCES"].includes(error.code ?? "")) throw error;
+      }
+      let markers;
+      try {
+        markers = fs.readdirSync(lock);
+      } catch (error) {
+        if (error.code === "ENOENT") continue;
+        throw error;
+      }
+      for (const marker of markers) {
+        const pid = /^(\d+)-[\da-f-]{36}$/.exec(marker)?.[1];
+        if (!pid) continue;
+        try { process.kill(Number(pid), 0); }
+        catch (error) {
+          if (error.code === "ESRCH") removeOwner(lock, marker);
+        }
+      }
+      if (Date.now() >= deadline) throw new Error("记录文件繁忙，请重试");
+      Atomics.wait(pause, 0, 0, 20);
+    }
+    try { return update(); }
+    finally { removeOwner(lock, owner); }
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}

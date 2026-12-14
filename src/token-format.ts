@@ -23,14 +23,14 @@ export function formatTokenCount(n: number): string {
   return n.toLocaleString("en-US");
 }
 
-export function formatCostGateHint(stats: TokenStatsSummary): string {
+export function formatCostGateHint(stats: TokenStatsSummary, runnerName = "Codex"): string {
   const costs: string[] = [];
   if (stats.avgTokensPerRun !== undefined) costs.push(`${formatTokenCount(stats.avgTokensPerRun)} tokens`);
   if (stats.avgQuotaDeltaPerRun !== undefined) costs.push(`${stats.avgQuotaDeltaPerRun}% 额度`);
   const reference = costs.length
     ? `派单成本参考（实测均值）：单次约 ${costs.join(" / ")}；1~3 步轻活（如建表、单点小改、少于 50 行）`
     : "派单成本参考：暂无历史实测均值；1~3 步轻活（如建表、单点小改）";
-  return reference + "建议主 Agent 直接完成，多文件改动/长文档/多轮测试/盲审再派 Codex。";
+  return reference + `建议主 Agent 直接完成，多文件改动/长文档/多轮测试/盲审再派 ${runnerName}。`;
 }
 
 export function formatBytes(bytes: number): string {
