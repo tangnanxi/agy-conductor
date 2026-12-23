@@ -22,7 +22,14 @@ export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-ac
 export type CodexEffort = "low" | "medium" | "high";
 export type CodexRunMode = "sync" | "async";
 export type CodexOnBusy = "block" | "fork";
+export type CodexForkStrategy = "auto" | "native" | "distill";
+export type CodexForkMode = "native" | "distill";
 export type WorkerRunStatus = "queued" | "running" | "review_pending" | "failed" | "timed_out";
+
+const WARM_CACHE_WINDOW_MS = 5 * 60_000;
+const DISTILL_TOKEN_THRESHOLD = 50_000;
+const DISTILL_MAX_CHARS = 2600;
+const DISTILL_MAX_TURNS = 6;
 
 export interface WorkerRunRecord {
   runner?: AgentRunner;
@@ -35,6 +42,7 @@ export interface WorkerRunRecord {
   sandbox: CodexSandboxMode;
   contextMode: CodexContextMode;
   effort?: CodexEffort;
+  ephemeral?: boolean;
   useWorktree: boolean;
   status: WorkerRunStatus;
   pid?: number;
@@ -54,6 +62,8 @@ export interface WorkerRunRecord {
   logPath: string;
   resumedFrom?: string;
   forkedFrom?: string;
+  forkMode?: CodexForkMode;
+  forkReason?: string;
 }
 
 export interface DelegateToCodexOptions {
@@ -71,6 +81,8 @@ export interface DelegateToCodexOptions {
   worker?: string;
   resume?: boolean;
   fork?: boolean;
+  forkStrategy?: CodexForkStrategy;
+  ephemeral?: boolean;
   onBusy?: CodexOnBusy;
   sessionId?: string;
   effort?: CodexEffort;
@@ -107,6 +119,9 @@ export interface DelegateToCodexResult {
   async?: boolean;
   queuePosition?: number;
   forkedFrom?: string;
+  forkMode?: CodexForkMode;
+  forkReason?: string;
+  ephemeral?: boolean;
   busyFallback?: "forked";
 }
 
@@ -259,7 +274,18 @@ export function getWorkerRun(dataDir: string, filters: { runId?: string; worker?
 function buildCodexPrompt(
   dataDir: string, workspace: string, board: Board | null, task: string,
   contextMode: CodexContextMode, sandbox: CodexSandboxMode,
+  extra: { incremental?: boolean; distilledContext?: string; distilledFrom?: string } = {},
 ): string {
+  if (extra.incremental) {
+    return [
+      `# 续接/分叉任务增量说明`,
+      `原会话已包含项目公告与历史上下文，此处省略重复正文以节省 Token。当前沙盒权限：${sandbox}；结果由主 Agent 审核验收后按项落盘。`,
+      `# 本次委派任务`,
+      task.trim(),
+      `# 输出要求`,
+      `最终回复请只输出 5~10 行精简结构化中文总结（结论与状态、改动文件与实现点、自测结果、需重点审核的点）。`,
+    ].join("\n\n");
+  }
   const sections: string[] = [
     `# 上下文模式与权限边界`,
     `当前上下文模式：${contextMode}（blind 仅客观硬事实；standard 硬事实、约定与进度；full 完整频道）。`,
@@ -278,6 +304,13 @@ function buildCodexPrompt(
     if (flows.length) {
       sections.push("# 本项目已验证跑通命令（供参考）", flows.map(flow => `- ${flow.command}`).join("\n"));
     }
+  }
+  if (extra.distilledContext) {
+    sections.push(
+      `# 原会话精简前情（本地 0 Token 提炼自 ${extra.distilledFrom ?? "原会话"}）`,
+      extra.distilledContext,
+      `---`
+    );
   }
   sections.push(
     `# 本次委派任务`,
@@ -352,7 +385,7 @@ function sessionBusy(rows: WorkerRunRecord[], sessionId: string, opts: BusyOptio
   }
   if (runner !== "codex" || sessionId.length < 8 || /[\/\\]/u.test(sessionId)) return { busy: false };
 
-  const root = opts.sessionsRoot ?? path.join(os.homedir(), ".codex", "sessions");
+  const root = codexSessionsRoot(opts.sessionsRoot);
   let latest: { file: string; mtime: number } | undefined;
   for (const file of rolloutFiles(root, sessionId)) {
     try {
@@ -385,9 +418,151 @@ export function isCodexSessionBusy(dataDir: string, sessionId: string, opts: Bus
   return updateWorkers(dataDir, rows => sessionBusy(rows, sessionId, opts));
 }
 
-function forkSummary(forkedFrom?: string, busyFallback?: "forked"): string {
+interface CodexSessionInfo {
+  file: string;
+  mtimeMs: number;
+  ageMs: number;
+  contextTokens?: number;
+}
+
+function codexSessionsRoot(override?: string): string {
+  return override ?? (process.env.AGY_CODEX_SESSIONS_DIR?.trim() || path.join(os.homedir(), ".codex", "sessions"));
+}
+
+function findLatestRollout(sessionId: string, sessionsRoot?: string): { file: string; mtimeMs: number } | undefined {
+  if (sessionId.length < 8 || /[\/\\]/u.test(sessionId)) return undefined;
+  let latest: { file: string; mtimeMs: number } | undefined;
+  for (const file of rolloutFiles(codexSessionsRoot(sessionsRoot), sessionId)) {
+    try {
+      const mtimeMs = fs.statSync(file).mtimeMs;
+      if (!latest || mtimeMs > latest.mtimeMs) latest = { file, mtimeMs };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  return latest;
+}
+
+export function inspectCodexSession(sessionId: string, sessionsRoot?: string): CodexSessionInfo | undefined {
+  const latest = findLatestRollout(sessionId, sessionsRoot);
+  if (!latest) return undefined;
+  let contextTokens: number | undefined;
+  const fd = fs.openSync(latest.file, "r");
+  try {
+    for (const line of reverseRolloutLines(fd)) {
+      if (!line.includes('"token_count"')) continue;
+      let event;
+      try { event = JSON.parse(line.toString("utf8")); } catch { continue; }
+      if (event?.type !== "event_msg" || event.payload?.type !== "token_count") continue;
+      const last = event.payload.info?.last_token_usage?.input_tokens;
+      const total = event.payload.info?.total_token_usage?.input_tokens;
+      const value = typeof last === "number" && Number.isFinite(last) ? last
+        : typeof total === "number" && Number.isFinite(total) ? total : undefined;
+      if (value !== undefined) {
+        contextTokens = value;
+        break;
+      }
+    }
+  } finally { fs.closeSync(fd); }
+  return { ...latest, ageMs: Math.max(0, Date.now() - latest.mtimeMs), contextTokens };
+}
+
+function extractMessageText(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  return content
+    .map(item => (item && typeof item === "object" && typeof (item as { text?: unknown }).text === "string"
+      ? (item as { text: string }).text : ""))
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+}
+
+function isBoilerplateUserMessage(text: string): boolean {
+  return /^(?:<environment_context>|<permissions instructions>|<collaboration_mode>|<AGENTS\.md>|#\s*AGENTS\.md instructions)/i.test(text.trim());
+}
+
+export function distillCodexRollout(file: string, maxTurns = DISTILL_MAX_TURNS, maxChars = DISTILL_MAX_CHARS): string | undefined {
+  const turns: Array<{ role: "user" | "assistant"; text: string }> = [];
+  const touchedFiles = new Set<string>();
+  const fd = fs.openSync(file, "r");
+  try {
+    for (const line of reverseRolloutLines(fd)) {
+      if (turns.length >= maxTurns && touchedFiles.size >= 12) break;
+      const raw = line.toString("utf8");
+      if (!raw.trimStart().startsWith("{")) continue;
+      let event;
+      try { event = JSON.parse(raw); } catch { continue; }
+      if (event?.type === "response_item" && event.payload?.type === "custom_tool_call" && event.payload.name === "apply_patch") {
+        const input = typeof event.payload.input === "string" ? event.payload.input : "";
+        for (const match of input.matchAll(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/gm)) {
+          if (touchedFiles.size < 15) touchedFiles.add(match[1].trim());
+        }
+        continue;
+      }
+      if (turns.length >= maxTurns) continue;
+      let role: "user" | "assistant" | undefined;
+      let text = "";
+      if (event?.type === "response_item" && event.payload?.type === "message" &&
+          (event.payload.role === "user" || event.payload.role === "assistant")) {
+        role = event.payload.role;
+        text = extractMessageText(event.payload.content);
+      } else if (event?.type === "event_msg" && (event.payload?.type === "user_message" || event.payload?.type === "agent_message")) {
+        role = event.payload.type === "user_message" ? "user" : "assistant";
+        text = typeof event.payload.message === "string" ? event.payload.message.trim() : "";
+      }
+      if (!role || !text || (role === "user" && isBoilerplateUserMessage(text))) continue;
+      const limit = role === "user" ? 320 : 520;
+      const compact = text.replace(/\s+/g, " ").trim();
+      turns.push({ role, text: compact.length > limit ? `${compact.slice(0, limit)}…` : compact });
+    }
+  } finally { fs.closeSync(fd); }
+  if (!turns.length && !touchedFiles.size) return undefined;
+  const lines: string[] = [];
+  if (touchedFiles.size) {
+    lines.push(`- 涉及文件：${[...touchedFiles].slice(0, 12).join(", ")}`);
+  }
+  for (const turn of turns.reverse()) {
+    lines.push(`- [${turn.role === "user" ? "用户" : "Codex"}] ${turn.text}`);
+  }
+  const joined = lines.join("\n");
+  return joined.length > maxChars ? `${joined.slice(0, maxChars)}\n…(已截断)` : joined;
+}
+
+function resolveForkPlan(
+  runner: AgentRunner, sessionId: string, strategy: CodexForkStrategy, sessionsRoot?: string,
+): { mode: CodexForkMode; distilledContext?: string; reason?: string } {
+  if (runner !== "codex" || strategy === "native") return { mode: "native" };
+  const info = inspectCodexSession(sessionId, sessionsRoot);
+  if (strategy === "distill") {
+    const distilled = info ? distillCodexRollout(info.file) : undefined;
+    if (distilled) {
+      return { mode: "distill", distilledContext: distilled, reason: "已按 forkStrategy=distill 本地 0 Token 提炼原会话结论起新会话" };
+    }
+    return { mode: "native", reason: "未找到可提炼的原会话记录，已回退原生 fork" };
+  }
+  if (info && info.ageMs > WARM_CACHE_WINDOW_MS && (info.contextTokens ?? 0) >= DISTILL_TOKEN_THRESHOLD) {
+    const distilled = distillCodexRollout(info.file);
+    if (distilled) {
+      const k = Math.round((info.contextTokens ?? 0) / 1000);
+      const mins = Math.max(1, Math.round(info.ageMs / 60_000));
+      return {
+        mode: "distill",
+        distilledContext: distilled,
+        reason: `原会话上下文约 ${k}k tokens 且已冷却 ${mins} 分钟（冷缓存），已自动切换 distill 轻分叉起新会话省 Token`,
+      };
+    }
+  }
+  if (info && info.ageMs <= WARM_CACHE_WINDOW_MS) {
+    return { mode: "native", reason: "原会话仍在 5 分钟热缓存期内，保持原生 fork 复用 Prompt Cache" };
+  }
+  return { mode: "native" };
+}
+
+function forkSummary(forkedFrom?: string, busyFallback?: "forked", forkReason?: string): string {
   if (!forkedFrom) return "";
-  return busyFallback ? `因原会话「${forkedFrom}」正忙，已自动选择分叉。` : `分叉来源为「${forkedFrom}」。`;
+  const base = busyFallback ? `因原会话「${forkedFrom}」正忙，已自动选择分叉。` : `分叉来源为「${forkedFrom}」。`;
+  return forkReason ? `${base}${forkReason}。` : base;
 }
 
 function extractSessionId(stdout: string, stderr: string): string | undefined {
@@ -447,7 +622,7 @@ function notifyWorkerCompletion(record: DelegateToCodexResult): void {
   const worker = record.worker?.replace(/\s+/g, " ").slice(0, 80);
   const files = record.changedFileCount ?? record.changedFiles?.length ?? 0;
   const message = `${record.runner ?? "codex"}/${worker} · ${record.status} · ${Math.round(record.durationMs / 1000)}s · 改动 ${files} 个文件`;
-  const script = "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run";
+  const script = "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name \"Glass\"\nend run";
   try {
     const notification = spawn("osascript", ["-e", script, message, "agy-conductor"], { stdio: "ignore" });
     notification.on("error", () => {});
@@ -599,21 +774,23 @@ async function executeCodexWorker(job: WorkerJob): Promise<DelegateToCodexResult
 }
 
 function buildRunnerArgs(record: WorkerRunRecord, model: string | undefined, lastMsgPath: string): string[] {
-  const { sandbox, workspace, useWorktree, forkedFrom, effort } = record;
-  const sessionId = forkedFrom ?? record.sessionId;
+  const { sandbox, workspace, useWorktree, forkedFrom, forkMode, effort, ephemeral } = record;
+  const nativeFork = Boolean(forkedFrom) && forkMode !== "distill";
+  const sessionId = nativeFork ? forkedFrom : record.sessionId;
   if (record.runner === "claude") {
     const modes = { "read-only": "plan", "workspace-write": "acceptEdits", "danger-full-access": "bypassPermissions" };
     const args = ["-p", "--output-format", "json", "--permission-mode", modes[sandbox]];
     if (model) args.push("--model", model);
     if (effort) args.push("--effort", effort);
     if (sessionId) args.push("--resume", sessionId);
-    if (forkedFrom) args.push("--fork-session");
+    if (nativeFork) args.push("--fork-session");
     return args;
   }
-  const args = sessionId ? ["exec", forkedFrom ? "fork" : "resume"] : ["exec", "-C", workspace, "-s", sandbox];
+  const args = sessionId ? ["exec", nativeFork ? "fork" : "resume"] : ["exec", "-C", workspace, "-s", sandbox];
   args.push("--skip-git-repo-check", "--json", "-o", lastMsgPath);
+  if (ephemeral && (!sessionId || nativeFork)) args.push("--ephemeral");
   if (sessionId) args.push("-c", `sandbox_mode=${sandbox}`);
-  if (useWorktree && (!sessionId || forkedFrom)) args.push("--worktree");
+  if (useWorktree && (!sessionId || nativeFork)) args.push("--worktree");
   if (model) args.push("-m", model);
   if (effort) args.push("-c", `model_reasoning_effort=${effort}`);
   if (sessionId) args.push(sessionId);
@@ -656,6 +833,10 @@ export async function delegateToCodex(
   if (!codexBin) return failure(`未找到 ${runner} CLI，请安装 ${name} CLI 或设置 ${runner.toUpperCase()}_CLI_PATH。`);
 
   const worker = opts.worker?.trim() || previous?.worker || path.basename(workspace) || "default";
+  const oneOffReadOnly = runner === "codex" && sandbox === "read-only" && !opts.worker?.trim() && !opts.resume;
+  const ephemeral = opts.ephemeral ?? oneOffReadOnly;
+  const effectiveEffort = opts.effort ?? (oneOffReadOnly ? "low" : undefined);
+  const forkStrategy: CodexForkStrategy = opts.forkStrategy ?? "auto";
   dataDir = path.resolve(dataDir);
   const runId = `${runner}-${randomUUID()}`;
   const runsDir = path.join(dataDir, ".runs");
@@ -664,12 +845,11 @@ export async function delegateToCodex(
   const record: WorkerRunRecord = {
     runner, runId, worker, boardId: board?.id, workspace, sandbox, contextMode,
     conversationKey: opts.workflow?.conversationId && tokenStatIdentifier(opts.workflow.conversationId),
-    effort: opts.effort, useWorktree, status: "running", startedAt: new Date(start).toISOString(),
+    effort: effectiveEffort, ephemeral: runner === "codex" ? ephemeral : undefined, useWorktree, status: "running", startedAt: new Date(start).toISOString(),
     taskPreview: safeCommand(opts.task.split("\n")[0])?.slice(0, 80) || `${name} 任务`,
     logPath, pid: process.pid,
   };
   const asyncMode = opts.mode !== "sync";
-  const prompt = opts.dryRun ? "" : buildCodexPrompt(dataDir, workspace, board, opts.task, contextMode, sandbox);
   let job: WorkerJob | undefined;
   let queuePosition = 0;
   try {
@@ -680,19 +860,32 @@ export async function delegateToCodex(
         return failure(`目标会话正忙（${busy.reason}）。请等待完成，或改用 fork: true / onBusy: "fork"；并行写代码时请使用独立工作树。`);
       }
       const busyFallback = busy?.busy ? "forked" : undefined;
-      if (opts.fork || busyFallback) record.forkedFrom = sessionId;
-      else {
+      let distilledContext: string | undefined;
+      if ((opts.fork || busyFallback) && sessionId) {
+        const plan = resolveForkPlan(runner, sessionId, forkStrategy);
+        record.forkedFrom = sessionId;
+        record.forkMode = plan.mode;
+        record.forkReason = plan.reason;
+        distilledContext = plan.distilledContext;
+      } else {
         record.sessionId = sessionId;
         record.resumedFrom = previous?.runId ?? sessionId;
       }
-      const { forkedFrom } = record;
+      const { forkedFrom, forkMode, forkReason } = record;
+      const incremental = Boolean((record.sessionId && !forkedFrom) || (forkedFrom && forkMode !== "distill"));
+      const prompt = opts.dryRun ? "" : buildCodexPrompt(dataDir, workspace, board, opts.task, contextMode, sandbox, {
+        incremental,
+        distilledContext,
+        distilledFrom: forkedFrom,
+      });
       const args = buildRunnerArgs(record, opts.model?.trim(), lastMsgPath);
       if (opts.dryRun) {
         const costHint = formatCostGateHint(summarizeTokenStats(dataDir, { runner, includeLatestQuota: false }), name);
         return {
-          ...base, ok: true, codexBin, worker, sessionId: record.sessionId, forkedFrom, busyFallback,
+          ...base, ok: true, codexBin, worker, sessionId: record.sessionId, forkedFrom, forkMode, forkReason,
+          ephemeral: record.ephemeral, busyFallback,
           durationMs: Date.now() - start, exitCode: 0,
-          summary: forkSummary(forkedFrom, busyFallback) + `[DryRun] 将在 ${workspace} 执行 ${name}（sandbox: ${sandbox}，contextMode: ${contextMode}）。\n${costHint}`,
+          summary: forkSummary(forkedFrom, busyFallback, forkReason) + `[DryRun] 将在 ${workspace} 执行 ${name}（sandbox: ${sandbox}，contextMode: ${contextMode}）。\n${costHint}`,
           dryRunCommand: `"${codexBin}" ${args.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg).join(" ")}`,
         };
       }
@@ -719,10 +912,11 @@ export async function delegateToCodex(
     if (!job) throw new Error("Worker 未登记。");
     if (!asyncMode) {
       const completed = await runCodexWorker(job);
+      notifyWorkerCompletion(completed);
       opts.onComplete?.(completed);
       return completed;
     }
-    const { forkedFrom, pid, status } = record;
+    const { forkedFrom, forkMode, forkReason, pid, status } = record;
     if (status === "queued" && opts.onComplete) {
       // A different process will launch this worker, so its IPC channel belongs to that process.
       const notify = opts.onComplete;
@@ -736,9 +930,9 @@ export async function delegateToCodex(
       }, 500).unref();
     }
     return {
-      ...base, ok: true, codexBin, runId, worker, status, sessionId: record.sessionId, forkedFrom, busyFallback: job.busyFallback,
-      pid, async: true, queuePosition, durationMs: Date.now() - start, exitCode: null, logPath,
-      summary: forkSummary(forkedFrom, job.busyFallback) + (status === "queued"
+      ...base, ok: true, codexBin, runId, worker, status, sessionId: record.sessionId, forkedFrom, forkMode, forkReason,
+      ephemeral: record.ephemeral, pid, async: true, queuePosition, durationMs: Date.now() - start, exitCode: null, logPath,
+      summary: forkSummary(forkedFrom, job.busyFallback, forkReason) + (status === "queued"
         ? `已加入串行队列（排第 ${queuePosition} 位，前序完成后自动接力）。`
         : "已后台启动（不阻塞对话）。"),
     };

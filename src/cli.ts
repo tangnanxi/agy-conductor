@@ -5,7 +5,7 @@ import { BoardStorage, buildHandoffPrompt, resolveDataDir } from "./storage.js";
 import { listCloudProviders, makeCloudDocBinding, syncBoardToCloud } from "./cloud-sync.js";
 import {
   delegateToCodex, getWorkerRun, listWorkerRuns, runDetachedWorker,
-  type AgentRunner, type CodexContextMode, type CodexEffort, type CodexOnBusy, type CodexRunMode, type CodexSandboxMode,
+  type AgentRunner, type CodexContextMode, type CodexEffort, type CodexForkStrategy, type CodexOnBusy, type CodexRunMode, type CodexSandboxMode,
 } from "./codex-delegate.js";
 
 import { summarizeTokenStats, formatBytes } from "./token-stats.js";
@@ -72,7 +72,7 @@ function printHelp() {
   agy-conductor sync-cloud [--board <id>] [--provider <lark-doc|custom>] [--doc <已有云文档URL或token>] [--mode topic --title <标题> --content-file <Markdown文件>]
   agy-conductor providers [--data-dir <dir>]
   agy-conductor delegate --task <任务指令> [--board <id>] [--workspace <目录>] [--sandbox read-only|workspace-write] [--context-mode blind|standard|full] [--model <模型>] [--worktree] [--dry-run]
-    [--runner codex|claude] [--mode sync|async] [--parallel] [--worker <名称>] [--resume | --fork] [--session <ID或线程名>] [--on-busy block|fork] [--effort low|medium|high]
+    [--runner codex|claude] [--mode sync|async] [--parallel] [--worker <名称>] [--resume | --fork] [--fork-strategy auto|native|distill] [--ephemeral | --no-ephemeral] [--session <ID或线程名>] [--on-busy block|fork] [--effort low|medium|high]
     默认使用 Codex，异步返回，同一工作区按提交顺序执行。--parallel 允许并发，--mode sync 等待完成。
   agy-conductor stats [--board <id>] [--conversation <id>] [--worker <name>] [--workspace <dir>] [--days <n>] [--json] [--data-dir <dir>]
   agy-conductor workers [--run <ID>] [--worker <名称>] [--workspace <目录>]
@@ -285,11 +285,13 @@ if (cmd === "flows" || cmd === "history") {
   const mode = getStr(flags, "mode");
   const runner = getStr(flags, "runner");
   const onBusy = getStr(flags, "on-busy");
+  const forkStrategy = getStr(flags, "fork-strategy");
   const effort = getStr(flags, "effort");
   const sessionId = getStr(flags, "session");
   for (const [flag, value, choices] of [
     ["runner", runner, ["codex", "claude"]],
     ["on-busy", onBusy, ["block", "fork"]],
+    ["fork-strategy", forkStrategy, ["auto", "native", "distill"]],
     ["mode", mode, ["sync", "async"]],
     ["effort", effort, ["low", "medium", "high"]],
     ["sandbox", sandbox, ["read-only", "workspace-write", "danger-full-access"]],
@@ -317,6 +319,8 @@ if (cmd === "flows" || cmd === "history") {
     worker: getStr(flags, "worker"),
     resume: Boolean(flags.resume),
     fork: Boolean(flags.fork),
+    forkStrategy: forkStrategy as CodexForkStrategy | undefined,
+    ephemeral: flags["no-ephemeral"] ? false : flags.ephemeral ? true : undefined,
     onBusy: onBusy as CodexOnBusy | undefined,
     sessionId,
     effort: effort as CodexEffort | undefined,

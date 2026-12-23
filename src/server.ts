@@ -730,6 +730,8 @@ server.registerTool(
       worker: z.string().optional(),
       resume: z.boolean().optional(),
       fork: z.boolean().optional().describe("从目标会话分叉，与 resume 互斥"),
+      forkStrategy: z.enum(["auto", "native", "distill"]).optional().describe("分叉省 Token 策略：auto（默认，5 分钟热缓存或小上下文走原生 fork；冷缓存且 ≥50k tokens 自动切本地 0 Token distill 轻分叉起新会话）、native、distill"),
+      ephemeral: z.boolean().optional().describe("可选：Codex 不落盘会话文件；一次性 read-only 派单默认开启"),
       onBusy: z.enum(["block", "fork"]).optional().describe("续聊遇忙时默认阻止，fork 可自动分叉"),
       sessionId: z.string().optional(),
       runId: z.string().optional(),
@@ -755,7 +757,7 @@ server.registerTool(
   },
   async ({
     task, boardId, workspace, sandbox, contextMode, model, useWorktree, timeoutSec, dryRun, runner = "codex",
-    conversationId, conversationTitle, action = "run", mode, serial, worker, resume, fork, onBusy, sessionId, runId, effort, status, limit,
+    conversationId, conversationTitle, action = "run", mode, serial, worker, resume, fork, forkStrategy, ephemeral, onBusy, sessionId, runId, effort, status, limit,
   }) => {
     if (action === "status") {
       const record = getWorkerRun(dataDir, { runId, worker });
@@ -799,7 +801,7 @@ server.registerTool(
       model,
       useWorktree,
       timeoutSec,
-      dryRun, mode, serial, worker, resume, fork, onBusy, sessionId, effort,
+      dryRun, mode, serial, worker, resume, fork, forkStrategy, ephemeral, onBusy, sessionId, effort,
       workflow: { conversationId, conversationTitle },
     });
 

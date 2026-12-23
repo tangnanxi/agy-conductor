@@ -40,16 +40,20 @@ Antigravity SessionStart 自动按工作区精确匹配频道，注入公告硬�
 - 先读取该 `.md` 文件对齐全部提炼上下文（项目公告、关联项目、当前进度、流程记录）。
 - 顺手执行 CLI `agy-conductor bind --board <id> --conversation <会话ID> --workspace <目录>` 将当前新会话绑定到该频道，确保后续进度与流程记录无缝回写到同一份 `.md`。
 
-### 5. 指挥 Codex 执行 + Antigravity 强制审核验收（禁止纯 Codex 闭环）
-派单前成本闸门：1~3 步轻活（如新建单表、改 1~2 个小文件且改动少于 50 行、简单 API/MCP 调用）由主 Agent 直接完成更省 Token。多文件改动、长文档、全仓扫描、多轮构建或测试、独立盲审再派给 Codex。
+### 5. 指挥 Codex / Claude 执行 + Antigravity 静默后台唤醒与强制审核
+派单前成本闸门：1~3 步轻活（如新建单表、改 1~2 个小文件且改动少于 50 行、简单 API/MCP 调用）由主 Agent 直接完成更省 Token。多文件改动、长文档、全仓扫描、多轮构建或测试、独立盲审再派给外部 CLI。
 
-当前会话入口是主 Agent，负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。批量编码、重构、补单测和深度审计优先派给被控 CLI。默认异步返回 `runId`，同工作区按提交顺序自动接力。状态为 `queued` 时，`queuePosition` 表示当前排位，从 1 开始。需要并发时传 `serial: false`（CLI 用 `--parallel`），需要同步等待时传 `mode: "sync"`（CLI 用 `--mode sync`）。按复杂度选 `effort: "low" | "medium" | "high"`。
+当前会话入口是主 Agent，负责对齐需求、拆解派单、审核 Diff 与质量、精简汇报。
 
-- **派活**：调用 `delegate_to_codex`，传入清晰精简的 `task`、`boardId`（或当前 `conversationId`）、`workspace`、`sandbox`（改代码用 `workspace-write`，纯 Review 用 `read-only`）以及并行隔离时传 `useWorktree: true`。
-- **强制审核验收**：子 Agent 执行成功后仅交付待审核结果。主 Agent 必须完成以下 3 步验收：
+- **Antigravity 推荐派单方式（零刷屏 + 完成自动唤醒）**：
+  - 优先用 `run_command` 后台执行 `agy-conductor delegate --mode sync --workspace <目录> --sandbox <read-only|workspace-write> --task "<清晰精简指令>"`（`WaitMsBeforeAsync: 500`，需要联网访问模型时按规则放行网络，可按需加 `--runner claude`、`--effort low|medium|high`、`--fork --session <id>`）。
+  - **执行期间保持静默**：命令转入后台后，主 Agent 最多用 **1 句话** 确认已派单并立刻结束本轮，**严禁用 `schedule` 定时轮询、严禁反复播报“仍在执行/等待中”**。
+  - **完成瞬间自动唤醒**：子进程一退出，Antigravity 运行时会立刻唤醒主 Agent；主 Agent 随即执行审核并**主动发消息**，开头第一行明确告知用户完成状态（如 `✅ Codex 已完成并审核通过` / `❌ 执行失败`）。
+- **队列/并发或 MCP 派单**：需要同工作区自动排单或无终端环境时，调用 `delegate_to_codex`（默认异步返回 `runId`，同工作区 FIFO 串行，传 `serial: false` 允许并发；支持 `forkStrategy: "auto" | "native" | "distill"` 与 `ephemeral`）。
+- **强制审核验收**：子 Agent 执行成功后仅交付待审核结果，严禁子 Agent 自行闭环。主 Agent 必须完成以下 3 步验收：
   1. **审 Diff**：查看返回的变更文件清单与关键改动（必要时读改过的文件或 `git diff`），确认没有越界改动、安全隐患或风格偏差。
   2. **亲测验证**：亲自执行构建/测试或核对关键输出。
-  3. **定夺放行**：审核通过后调用 `sync_context_progress` 同步结论并向用户精简汇报。未通过则列明问题，交回 Codex 修正后复审。
+  3. **定夺放行**：审核通过后调用 `sync_context_progress` 同步结论并向用户精简汇报。未通过则列明问题，交回子 CLI 修正后复审。
 
 ## 四层记忆、按项 Upsert 与盲审
 

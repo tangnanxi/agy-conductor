@@ -269,3 +269,83 @@ test("7. sync-reminder hook: notifies once for review_pending worker without dup
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+function makeRollout(root, sid, { inputTokens, ageMs }) {
+  const dir = path.join(root, "2026", "12", "14");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `rollout-2026-12-14T10-00-00-${sid}.jsonl`);
+  const rows = [
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "请修复登录超时问题" }] } },
+    { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "已定位到 auth.ts 的重试逻辑并修复" }] } },
+    { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { input_tokens: inputTokens }, total_token_usage: { input_tokens: inputTokens } } } },
+  ];
+  fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const when = new Date(Date.now() - ageMs);
+  fs.utimesSync(file, when, when);
+}
+
+function dryRunFork(dir, sessionsRoot, extraArgs) {
+  const env = { ...process.env, AGY_CODEX_SESSIONS_DIR: sessionsRoot, AGY_NO_NOTIFY: "1" };
+  return execFileSync("node", [CLI_ENTRY, "delegate", "--data-dir", dir, "--workspace", dir, "--task", "next", "--fork", "--session", SID_FORK, "--dry-run", ...extraArgs], { env, encoding: "utf8" });
+}
+
+const SID_FORK = "019a2222-3333-7444-8555-666677778888";
+
+test("8. fork strategy auto: cold + large context switches to distill (new session, no exec fork)", () => {
+  const dir = mkTmp("agy-test-distill-");
+  const root = mkTmp("agy-test-sessions-");
+  try {
+    makeRollout(root, SID_FORK, { inputTokens: 80_000, ageMs: 10 * 60_000 });
+    const out = dryRunFork(dir, root, []);
+    assert.doesNotMatch(out, /exec fork/);
+    assert.match(out, /exec -C/);
+    assert.match(out, /distill/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("9. fork strategy auto: warm cache keeps native exec fork", () => {
+  const dir = mkTmp("agy-test-warm-");
+  const root = mkTmp("agy-test-sessions-");
+  try {
+    makeRollout(root, SID_FORK, { inputTokens: 80_000, ageMs: 5_000 });
+    const out = dryRunFork(dir, root, []);
+    assert.match(out, /exec fork/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("10. fork strategy native/distill override auto heuristics", () => {
+  const dir = mkTmp("agy-test-override-");
+  const root = mkTmp("agy-test-sessions-");
+  try {
+    makeRollout(root, SID_FORK, { inputTokens: 80_000, ageMs: 10 * 60_000 });
+    assert.match(dryRunFork(dir, root, ["--fork-strategy", "native"]), /exec fork/);
+    makeRollout(root, SID_FORK, { inputTokens: 1_000, ageMs: 5_000 });
+    const forced = dryRunFork(dir, root, ["--fork-strategy", "distill"]);
+    assert.doesNotMatch(forced, /exec fork/);
+    assert.match(forced, /exec -C/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("11. one-off read-only delegation defaults to ephemeral + low effort; --no-ephemeral opts out", () => {
+  const dir = mkTmp("agy-test-ephemeral-");
+  try {
+    const env = { ...process.env, AGY_NO_NOTIFY: "1" };
+    const base = [CLI_ENTRY, "delegate", "--data-dir", dir, "--workspace", dir, "--sandbox", "read-only", "--task", "review", "--dry-run"];
+    const on = execFileSync("node", base, { env, encoding: "utf8" });
+    assert.match(on, /--ephemeral/);
+    assert.match(on, /model_reasoning_effort=low/);
+    const off = execFileSync("node", [...base, "--no-ephemeral"], { env, encoding: "utf8" });
+    assert.doesNotMatch(off, /--ephemeral/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
